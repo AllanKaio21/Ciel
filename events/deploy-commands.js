@@ -1,40 +1,36 @@
 const { REST, Routes } = require('discord.js');
-const { clientId, TOKEN } = require('../config/config.json');
 const fs = require('node:fs');
 const path = require('node:path');
-const guildId = "690916695014899734";
-const commands = [];
-// Grab all the command files from the commands directory you created earlier
-const commandsPath = path.join(__dirname, '../commands');
-const commandFiles = fs.readdirSync(commandsPath).filter(file => file.endsWith('.js'));
+const { clientId, TOKEN, guildId } = require('../config/config.json');
 
-module.exports.run = (client) => {
+module.exports.run = async (targetGuildId = guildId || '690916695014899734') => {
+  const commands = [];
+  const commandsPath = path.join(__dirname, '../commands');
+  const commandFiles = fs.readdirSync(commandsPath).filter((file) => file.endsWith('.js'));
 
-	// Grab the SlashCommandBuilder#toJSON() output of each command's data for deployment
-	for (const file of commandFiles) {
-		const command = require(`../commands/${file}`);
-		commands.push(JSON.stringify(command.data));
-	}
+  for (const file of commandFiles) {
+    const command = require(path.join(commandsPath, file));
+    if (!command?.name) continue;
+    commands.push({
+      name: command.name,
+      description: command.description,
+      type: command.type,
+      options: command.options ?? []
+    });
+  }
 
-	// Construct and prepare an instance of the REST module
-	const rest = new REST({ version: '10' }).setToken(TOKEN);
+  const rest = new REST({ version: '10' }).setToken(TOKEN);
 
-	// and deploy your commands!
-	(async () => {
-		try {
-			console.log(`Started refreshing ${commands.length} application (/) commands.`);
-
-			// The put method is used to fully refresh all commands in the guild with the current set
-			const data = await rest.put(
-				Routes.applicationGuildCommands(clientId, guildId),
-				{ body: commands },
-			);
-
-			console.log(`Successfully reloaded ${data.length} application (/) commands.`);
-		} catch (error) {
-			// And of course, make sure you catch and log any errors!
-			// console.error(error);
-		}
-	})();
-	return;
-}
+  try {
+    console.log(`Started refreshing ${commands.length} application (/) commands.`);
+    const data = await rest.put(
+      Routes.applicationGuildCommands(clientId, targetGuildId),
+      { body: commands }
+    );
+    console.log(`Successfully reloaded ${data.length} application (/) commands.`);
+    return data;
+  } catch (error) {
+    console.error('[DeployCommands] Erro ao registrar comandos:', error);
+    throw error;
+  }
+};

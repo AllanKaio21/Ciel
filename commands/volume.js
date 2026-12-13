@@ -1,45 +1,52 @@
-const {EmbedBuilder} = require("discord.js");
-const discord = require('discord.js');
+const { ApplicationCommandOptionType, ApplicationCommandType, EmbedBuilder } = require('discord.js');
+const config = require('../config/config.json');
+
+const EMBED_COLOR = config.embedColor || '#eb1616';
 
 module.exports = {
   name: 'volume',
   description: 'Controlar nível de volume do bot!',
-  type: discord.ApplicationCommandType.ChatInput,
+  type: ApplicationCommandType.ChatInput,
   options: [
     {
-      type: 4,
+      type: ApplicationCommandOptionType.Integer,
       name: 'nível',
-      description: 'Digite um valor entre 0-100.',
-      required: true, 
+      description: 'Digite um valor entre 0 e 100.',
+      required: true,
+      min_value: 0,
+      max_value: 100
     }
   ],
 
   run: async (client, interaction) => {
-    const args = interaction.options.getInteger('nível');
-    const queue = client.distube.getQueue(interaction)
-    if(!queue){
-      const embed = new EmbedBuilder()
-        .setTitle(`Não Tem Nada Rolando!`)
-        .setColor("#eb1616")
-        .setDescription(`Não estou tocando nada para isso...`)
+    const vol = interaction.options.getInteger('nível', true);
+    const queue = client.distube.getQueue(interaction);
 
-      return await interaction.reply({embeds: [embed]});
+    if (!queue) {
+      const embed = new EmbedBuilder()
+        .setTitle('Não Tem Nada Rolando!')
+        .setColor(EMBED_COLOR)
+        .setDescription('Não estou tocando nada para isso...');
+
+      return interaction.reply({ embeds: [embed] });
     }
 
-    const vol = args
-    if(vol > 100 || vol < 0) return await interaction.reply("Volume precisa ser entre 0 e 100!");
-    queue.setVolume(vol)
-    let volume = '|';
+    if (vol > 100 || vol < 0) {
+      return interaction.reply('Volume precisa ser entre 0 e 100!');
+    }
+
+    queue.setVolume(vol);
+    const filled = Math.round(vol / 5);
+    const bar = `${'█'.repeat(filled)}${'░'.repeat(20 - filled)}`;
+
     const embed = new EmbedBuilder()
-      .setTitle(`Volume!`)
-      .setColor("#eb1616")
-      .setDescription(`Volume Alterado!`)
-      .addFields(
-          { name: `Volume:`,inline: true, value: `${volume.repeat(vol)} ${vol}%`, inline: false },
-      )
+      .setTitle('Volume!')
+      .setColor(EMBED_COLOR)
+      .setDescription('Volume alterado!')
+      .addFields({ name: 'Volume:', value: `\`[${bar}]\` ${vol}%`, inline: false })
       .setTimestamp()
-      .setFooter({ text: '🎶', iconURL: `${client.user.displayAvatarURL({format: "png"})}` });
-      
-    await interaction.reply({embeds: [embed]});
+      .setFooter({ text: '🎶', iconURL: client.user.displayAvatarURL({ extension: 'png' }) });
+
+    return interaction.reply({ embeds: [embed] });
   }
-}
+};

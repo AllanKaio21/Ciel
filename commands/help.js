@@ -1,39 +1,36 @@
-const discord = require('discord.js');
-const { EmbedBuilder } = require("discord.js");
+const { ApplicationCommandType, EmbedBuilder } = require('discord.js');
 const config = require('../config/config.json');
-const fs = require("fs");
+
+const EMBED_COLOR = config.embedColor || '#eb1616';
 
 module.exports = {
   name: 'help',
-  description: 'Comandos disponiveis!',
-  type: discord.ApplicationCommandType.ChatInput,
+  description: 'Comandos disponíveis!',
+  type: ApplicationCommandType.ChatInput,
 
   run: async (client, interaction) => {
+    const fields = [...client.slashCommands.values()]
+      .filter((cmd) => cmd?.name && cmd?.description)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .slice(0, 25)
+      .map((cmd) => ({
+        name: `${config.prefix}${cmd.name}`,
+        value: cmd.description,
+        inline: false
+      }));
 
-    fs.readdir(`./commands`, (error, files) => { 
-      let FieldsArray = []
-      files.forEach(file => {     
-        if(!file?.endsWith('.js')) return;
-        file = require(`../commands/${file}`);
-        if(!file?.name) return;
-        if(!file?.description) return;
-  
-        FieldsArray.push({ name: `${config.prefix}${file?.name}`,inline: true, value: `${file?.description}`, inline: false })
-      });
-      sendCommands(FieldsArray)
-    });
-
-    async function sendCommands(FieldsArray) {
-      let embed = new EmbedBuilder()
-      .setColor('#eb1616')
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLOR)
       .setTitle('Help')
       .setDescription('Comandos!')
       .setThumbnail('https://www.imagensanimadas.com/data/media/712/numero-imagem-animada-0195.gif')
-      .addFields(FieldsArray)
+      .addFields(fields)
       .setTimestamp()
-      .setFooter({ text: 'Espero ter ajudado!', iconURL: `${client.user.displayAvatarURL({format: "png"})}` });
+      .setFooter({
+        text: 'Espero ter ajudado!',
+        iconURL: client.user.displayAvatarURL({ extension: 'png' })
+      });
 
-      return await interaction.reply({ embeds: [embed] });
-    }
+    return interaction.reply({ embeds: [embed] });
   }
-}
+};

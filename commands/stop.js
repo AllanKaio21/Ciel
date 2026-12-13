@@ -1,33 +1,34 @@
-const {EmbedBuilder} = require("discord.js");
-const discord = require('discord.js');
+const { ApplicationCommandType, EmbedBuilder } = require('discord.js');
+const config = require('../config/config.json');
+
+const EMBED_COLOR = config.embedColor || '#eb1616';
 
 module.exports = {
-    name: 'stop',
-    description: 'Parar reprodução!',
-    type: discord.ApplicationCommandType.ChatInput,
+  name: 'stop',
+  description: 'Parar reprodução!',
+  type: ApplicationCommandType.ChatInput,
 
-    run: async (client, interaction) => {
-        const queue = client.distube.getQueue(interaction)
-        if(!queue){
-            let embed = new EmbedBuilder()
-            .setTitle(`Que musica?`)
-            .setDescription('Ta perdido... use o help!')
-            .setColor("#eb1616")
-            .setDescription(`Acho que não tem musica...`)
-    
-            return await interaction.reply({embeds: [embed]});
-        }
+  run: async (client, interaction) => {
+    const queue = client.distube.getQueue(interaction);
+    if (!queue) {
+      const embed = new EmbedBuilder()
+        .setTitle('Que música?')
+        .setColor(EMBED_COLOR)
+        .setDescription('Acho que não tem música...');
 
-        let embed = new EmbedBuilder()
-            .setTitle(`Ta Parei!`)
-            .setColor("#eb1616")
-            .setDescription(`Poxa parar porque?`)
-            .setTimestamp()
-            .setFooter({ text: '🎶', iconURL: `${client.user.displayAvatarURL({format: "png"})}` });
-
-        await interaction.reply({ embeds: [embed] });
-
-        queue.stop()
-        client.distube.voices.leave(interaction);
+      return interaction.reply({ embeds: [embed] });
     }
-}
+
+    await queue.stop();
+    client.distube.voices.leave(interaction);
+
+    const embed = new EmbedBuilder()
+      .setTitle('Ta, parei!')
+      .setColor(EMBED_COLOR)
+      .setDescription('Poxa, parar por quê?')
+      .setTimestamp()
+      .setFooter({ text: '🎶', iconURL: client.user.displayAvatarURL({ extension: 'png' }) });
+
+    return interaction.reply({ embeds: [embed] });
+  }
+};

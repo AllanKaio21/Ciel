@@ -1,58 +1,66 @@
-const discord = require("discord.js");
-const { EmbedBuilder, KICK_MEMBERS } = require("discord.js");
-const fs = require('fs');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { ApplicationCommandOptionType, ApplicationCommandType, EmbedBuilder, PermissionFlagsBits } = require('discord.js');
+const config = require('../config/config.json');
+
+const EMBED_COLOR = config.embedColor || '#eb1616';
+const BUGS_FILE = path.join(__dirname, '../config/guild/bugs.json');
 
 module.exports = {
   name: 'bug',
   description: 'Reportar um bug do bot!',
-  type: discord.ApplicationCommandType.ChatInput,
+  type: ApplicationCommandType.ChatInput,
   options: [
     {
-      type: 3,
+      type: ApplicationCommandOptionType.String,
       name: 'relatar',
-      description: 'digite o bug encontrado.',
-      required: true, 
+      description: 'Digite o bug encontrado.',
+      required: true
     }
   ],
 
   run: async (client, interaction) => {
-    const args = interaction.options.getString('relatar');
+    const args = interaction.options.getString('relatar', true).trim();
 
-    if(!interaction.member.permissions.has('KICK_MEMBERS')){
-      let embed = new EmbedBuilder()
-      .setColor('#eb1616')
-      .setTitle('Impossivel!')
-      .setThumbnail('https://c.tenor.com/QDq1cZI2VtsAAAAd/itachi-sasuke.gif')
-      .setDescription(`Você é fraco... lhe falta permisão!`)
+    if (!interaction.member?.permissions?.has(PermissionFlagsBits.KickMembers)) {
+      const embed = new EmbedBuilder()
+        .setColor(EMBED_COLOR)
+        .setTitle('Impossível!')
+        .setThumbnail('https://c.tenor.com/QDq1cZI2VtsAAAAd/itachi-sasuke.gif')
+        .setDescription('Você é fraco... lhe falta permissão!');
 
-      return await interaction.reply({ embeds: [embed] })
-    };
-    if(args.length < 10){
-      return await interaction.reply('Mensagem precisa ter pelo menos dez caracters!');
+      return interaction.reply({ embeds: [embed] });
     }
-    var data = new Date();
-    var dia = String(data.getDate()).padStart(2, '0');
-    var mes = String(data.getMonth() + 1).padStart(2, '0');
-    var ano = data.getFullYear();
-    dataAtual = '\n**Data:** ' + dia + '/' + mes + '/' + ano + '\n';
-    autor = `**Author:** ${interaction.member.user.username}#${interaction.member.user.discriminator}\n`;
-    text = `**Bug:** ${args} ${dataAtual}`;
-    fs.readFile('./config/guild/bugs.json', 'utf-8', async (err, data) => {
-        if (err) {
-            throw err;
-        }else{
-          const obj = JSON.parse(data);
-          obj.bugs.push(autor+text);
-          const objW = JSON.stringify(obj);
-          fs.writeFile('./config/guild/bugs.json', objW, 'utf-8',() => {});
-          let embed = new EmbedBuilder()
-            .setColor('#eb1616')
-            .setTitle('Bug relatado com sucesso!')
-            .setThumbnail('https://calculojuridico.com.br/assets/images/2021_04_14_contratacao_escritorios.gif')
-            .setDescription(`Um bug? affs mais trabalho...`)
 
-            return await interaction.reply({ embeds: [embed] })
-        }
-    });
+    if (args.length < 10) {
+      return interaction.reply('Mensagem precisa ter pelo menos dez caracteres!');
+    }
+
+    const now = new Date();
+    const dia = String(now.getDate()).padStart(2, '0');
+    const mes = String(now.getMonth() + 1).padStart(2, '0');
+    const ano = now.getFullYear();
+    const dataAtual = `\n**Data:** ${dia}/${mes}/${ano}\n`;
+    const autor = `**Author:** ${interaction.user.username}\n`;
+    const text = `**Bug:** ${args} ${dataAtual}`;
+
+    try {
+      const raw = await fs.readFile(BUGS_FILE, 'utf8');
+      const obj = JSON.parse(raw);
+      if (!Array.isArray(obj.bugs)) obj.bugs = [];
+      obj.bugs.push(autor + text);
+      await fs.writeFile(BUGS_FILE, JSON.stringify(obj, null, 2), 'utf8');
+
+      const embed = new EmbedBuilder()
+        .setColor(EMBED_COLOR)
+        .setTitle('Bug relatado com sucesso!')
+        .setThumbnail('https://calculojuridico.com.br/assets/images/2021_04_14_contratacao_escritorios.gif')
+        .setDescription('Um bug? affs mais trabalho...');
+
+      return interaction.reply({ embeds: [embed] });
+    } catch (error) {
+      console.error('[Command:bug]', error);
+      return interaction.reply(`${config.emoji.error} Não foi possível salvar o relato do bug.`);
+    }
   }
-}
+};

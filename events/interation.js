@@ -1,40 +1,51 @@
-const {EmbedBuilder} = require("discord.js");
-const Discord = require("discord.js");
-const fs = require('fs');
+const { Events, MessageFlags } = require('discord.js');
+const config = require('../config/config.json');
 const cooldown = require('./cooldown.js');
-const timer = 5000;
+
+const DEFAULT_COOLDOWN_MS = (config.cooldownSeconds ?? 5) * 1000;
 
 module.exports.run = async (client) => {
-  client.on('interactionCreate', (interaction) => {
-    if(interaction.type === Discord.InteractionType.ApplicationCommand){
-  
-      const cmd = client.slashCommands.get(interaction.commandName);
+  client.on(Events.InteractionCreate, async (interaction) => {
+    if (!interaction.isChatInputCommand()) return;
 
-      if (!cmd) return interaction.reply(`Error`);
-
-      interaction["member"] = interaction.guild.members.cache.get(interaction.user.id);
-      /*Verifica cooldown*/
-      if(!cooldown.is(interaction.guild.id)){
-        cooldown.add(interaction.guild.id);
-        setTimeout(() => {
-          cooldown.remove(interaction.guild.id);
-        },timer);
-        let timeR = timer/1000;
-        const intervalo = setInterval(()=>{
-          timeR--;
-          if(!timeR>0){
-            clearInterval(intervalo);
-          }
-          cooldown.setTime(timeR, interaction.guild.id);
-        },1000);   
-      }else{
-        let tm = cooldown.getTime(interaction.guild.id);
-        if(tm === undefined){
-          tm = timer/1000;
-        }
-        return interaction.reply(`Espere **${tm}s** para usar outro comando!`);
-      }
-      cmd.run(client, interaction)
+    if (!interaction.inGuild()) {
+      return interaction.reply({
+        content: 'Use meus comandos dentro de um servidor!',
+        flags: MessageFlags.Ephemeral
+      });
     }
-  })
+
+    const cmd = client.slashCommands.get(interaction.commandName);
+    if (!cmd) {
+      return interaction.reply({
+        content: 'Comando não encontrado!',
+        flags: MessageFlags.Ephemeral
+      });
+    }
+
+    if (cooldown.is(interaction.guildId)) {
+      const remaining = cooldown.getTime(interaction.guildId) ?? Math.ceil(DEFAULT_COOLDOWN_MS / 1000);
+      return interaction.reply({
+        content: `Espere **${remaining}s** para usar outro comando!`,
+        flags: MessageFlags.Ephemeral
+      });
+    }
+
+    cooldown.add(interaction.guildId, DEFAULT_COOLDOWN_MS);
+
+    try {
+      await cmd.run(client, interaction);
+    } catch (error) {
+      console.error(`[Command:${interaction.commandName}]`, error);
+      const replyPayload = {
+        content: `${config.emoji?.error || '❌'} Ocorreu um erro ao executar este comando.`,
+        flags: MessageFlags.Ephemeral
+      };
+      if (interaction.deferred || interaction.replied) {
+        await interaction.editReply({ content: replyPayload.content }).catch(() => null);
+      } else {
+        await interaction.reply(replyPayload).catch(() => null);
+      }
+    }
+  });
 };

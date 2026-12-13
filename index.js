@@ -1,87 +1,114 @@
-const { DisTube } = require('distube')
-const Discord = require('discord.js')
-const { TOKEN, spyId, spySecret} = require('./config/config.json')
+const { spawnSync } = require('node:child_process');
+const { DisTube } = require('distube');
+const Discord = require('discord.js');
+const { GatewayIntentBits, PermissionsBitField } = require('discord.js');
+const { SpotifyPlugin } = require('@distube/spotify');
+const { SoundCloudPlugin } = require('@distube/soundcloud');
+const { YtDlpPlugin } = require('@distube/yt-dlp');
+const { DirectLinkPlugin } = require('@distube/direct-link');
+const ffmpegStatic = require('ffmpeg-static');
+const config = require('./config/config.json');
+const { ResilientYouTubePlugin } = require('./plugins/youtube.js');
+
+function resolveFfmpegPath() {
+  const check = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' });
+  if (!check.error && check.status === 0) {
+    return 'ffmpeg';
+  }
+  return ffmpegStatic || 'ffmpeg';
+}
+
 const client = new Discord.Client({
-  intents: [ 53608445 ]
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent
+  ]
 });
-const { SpotifyPlugin } = require('@distube/spotify')
-const { SoundCloudPlugin } = require('@distube/soundcloud')
-const { YouTubePlugin } = require('@distube/youtube')
 
-client.slashCommands = new Discord.Collection()
+client.slashCommands = new Discord.Collection();
+require('./handler')(client);
 
-require('./handler')(client)
+const spotifyOptions =
+  config.spyId && config.spySecret
+    ? { api: { clientId: config.spyId, clientSecret: config.spySecret } }
+    : {};
 
 client.distube = new DisTube(client, {
   plugins: [
-    new SpotifyPlugin({
-      api: {
-        clientId: spyId,
-        clientSecret: spySecret,
-        topTracksCountry: "VN",
-      },
+    new ResilientYouTubePlugin({
+      cookiesFile: config.cookiesFile,
+      strategy: config.youtubeStrategy || 'auto',
+      useCookiesFirst: Boolean(config.useCookiesFirst),
+      ytDlpPath: config.ytDlpPath,
+      debug: Boolean(config.debug)
     }),
+    new SpotifyPlugin(spotifyOptions),
     new SoundCloudPlugin(),
-    new YouTubePlugin(
-      {
-        ytdlOptions: {
-          quality: 'highestaudio',
-          filter: 'audioonly',
-          force_ipv4: true,
-        }
-      }
-    )
+    new DirectLinkPlugin(),
+    new YtDlpPlugin({ update: false })
   ],
-  nsfw: true
-})
+  ffmpeg: {
+    path: resolveFfmpegPath()
+  },
+  nsfw: true,
+  emitNewSongOnly: true,
+  savePreviousSongs: true
+});
 
-// Import files
-const ready = require("./events/ready.js");
-const message = require('./events/interation.js');
+const ready = require('./events/ready.js');
+const interactionHandler = require('./events/interation.js');
 const player = require('./events/player.js');
-const deploy = require('./events/deploy-commands.js')
 
-// Init Bot
 ready.run(client);
-
-// Commands 
-message.run(client);
-deploy.run(client);
-
-// Music
+interactionHandler.run(client);
 player.run(client);
 
-// Initialize
-client.login(TOKEN);
-
 client.on('messageCreate', async (message) => {
-  if (message.content.startsWith('!tag')) {
-      const args = message.content.split(' ');
-      
-      // Verifica se o comando tem argumentos suficientes
-      if (args.length < 3) {
-          return message.reply('Uso correto: `!tag @usuário NomeDoCargo`');
-      }
+  if (message.author.bot || !message.guild) return;
+  if (!message.content.startsWith('!tag')) return;
 
-      // Identifica o usuário e o nome do cargo
-      const user = message.mentions.members.first() || message.guild.members.cache.get(args[1]);
-      const roleName = args.slice(2).join(' '); // Nome do cargo após o @usuário
+  if (!message.member?.permissions.has(PermissionsBitField.Flags.ManageRoles)) {
+    return message.reply('Você não tem permissão para gerenciar cargos!');
+  }
 
-      if (!user) {
-          return message.reply('Por favor, mencione um usuário válido ou forneça o ID.');
-      }
+  const args = message.content.trim().split(/\s+/);
+  if (args.length < 3) {
+    return message.reply('Uso correto: `!tag @usuário NomeDoCargo`');
+  }
 
-      const role = message.guild.roles.cache.find(r => r.name.toLowerCase() === roleName.toLowerCase());
-      if (!role) {
-          return message.reply(`Cargo "${roleName}" não encontrado!`);
-      }
+  const targetId = args[1].replace(/[<@!>]/g, '');
+  const user =
+    message.mentions.members.first() ||
+    message.guild.members.cache.get(targetId) ||
+    (await message.guild.members.fetch(targetId).catch(() => null));
+  const roleName = args.slice(2).join(' ');
 
-      try {
-          await user.roles.add(role);
-          message.reply(`Cargo "${role.name}" adicionado a ${user.user.tag} com sucesso!`);
-      } catch (error) {
-          console.error(error);
-          message.reply('Ocorreu um erro ao tentar adicionar o cargo.');
-      }
+  if (!user) {
+    return message.reply('Por favor, mencione um usuário válido ou forneça o ID.');
+  }
+
+  const role = message.guild.roles.cache.find((r) => r.name.toLowerCase() === roleName.toLowerCase());
+  if (!role) {
+    return message.reply(`Cargo "${roleName}" não encontrado!`);
+  }
+
+  try {
+    await user.roles.add(role);
+    return message.reply(`Cargo "${role.name}" adicionado a ${user.user.username} com sucesso!`);
+  } catch (error) {
+    console.error(error);
+    return message.reply('Ocorreu um erro ao tentar adicionar o cargo.');
   }
 });
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[UnhandledRejection]', reason);
+});
+
+process.on('uncaughtException', (error) => {
+  console.error('[UncaughtException]', error);
+});
+
+client.login(config.TOKEN);

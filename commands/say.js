@@ -1,21 +1,23 @@
-const Discord = require('discord.js');
-const discord = require('discord.js');
+const { ApplicationCommandOptionType, ApplicationCommandType } = require('discord.js');
 
 module.exports = {
   name: 'say',
   description: 'Peça para o bot falar algo!',
-  type: discord.ApplicationCommandType.ChatInput,
+  type: ApplicationCommandType.ChatInput,
   options: [
     {
-      type: 3,
+      type: ApplicationCommandOptionType.String,
       name: 'texto',
-      description: 'digite sua mensagem.',
-      required: true, 
+      description: 'Digite sua mensagem.',
+      required: true
     }
   ],
+
   run: async (client, interaction) => {
-    const args = interaction.options.getString('texto');
-    const sayinteraction = args;
-    await interaction.reply(sayinteraction);
+    const text = interaction.options.getString('texto', true);
+    return interaction.reply({
+      content: text,
+      allowedMentions: { parse: [] }
+    });
   }
-}
+};

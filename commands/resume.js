@@ -1,43 +1,43 @@
-const {EmbedBuilder} = require("discord.js");
-const discord = require('discord.js');
+const { ApplicationCommandType, EmbedBuilder } = require('discord.js');
+const config = require('../config/config.json');
+
+const EMBED_COLOR = config.embedColor || '#eb1616';
 
 module.exports = {
-    name: 'resume',
-    description: 'Retomar a música!',
-    type: discord.ApplicationCommandType.ChatInput,
+  name: 'resume',
+  description: 'Retomar a música!',
+  type: ApplicationCommandType.ChatInput,
 
-    run: async (client, interaction) => {
-        const queue = client.distube.getQueue(interaction)
-        if(!queue){
-            const embed = new EmbedBuilder()
-            .setTitle(`Que musica?`)
-            .setDescription('Ta perdido... use o help!')
-            .setColor("#eb1616")
-            .setDescription(`Acho que não tem musica...`)
+  run: async (client, interaction) => {
+    const queue = client.distube.getQueue(interaction);
+    if (!queue) {
+      const embed = new EmbedBuilder()
+        .setTitle('Que música?')
+        .setColor(EMBED_COLOR)
+        .setDescription('Acho que não tem música...');
 
-            await interaction.reply({embeds: [embed]});
-
-        }else if (queue.paused) {
-            queue.resume()
-            const embed = new EmbedBuilder()
-                .setColor('#eb1616')
-                .setTitle('Resume!')
-                .setDescription('Voltando a tocar!')
-                .setTimestamp()
-                .setFooter({ text: '🎶', iconURL: `${client.user.displayAvatarURL({format: "png"})}` });
-
-            await interaction.reply({ embeds: [embed] });
-
-        } else {
-            const embed = new EmbedBuilder()
-                .setColor('#eb1616')
-                .setTitle('Nada em pausa!')
-                .setDescription('ta moscando...')
-                .setTimestamp()
-                .setFooter({ text: '🎶', iconURL: `${client.user.displayAvatarURL({format: "png"})}` });
-
-            await interaction.reply({ embeds: [embed] });
-
-        }
+      return interaction.reply({ embeds: [embed] });
     }
-}
+
+    if (queue.paused) {
+      await queue.resume();
+      const embed = new EmbedBuilder()
+        .setColor(EMBED_COLOR)
+        .setTitle('Resume!')
+        .setDescription('Voltando a tocar!')
+        .setTimestamp()
+        .setFooter({ text: '🎶', iconURL: client.user.displayAvatarURL({ extension: 'png' }) });
+
+      return interaction.reply({ embeds: [embed] });
+    }
+
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLOR)
+      .setTitle('Nada em pausa!')
+      .setDescription('Ta moscando...')
+      .setTimestamp()
+      .setFooter({ text: '🎶', iconURL: client.user.displayAvatarURL({ extension: 'png' }) });
+
+    return interaction.reply({ embeds: [embed] });
+  }
+};

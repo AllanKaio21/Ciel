@@ -1,29 +1,31 @@
-const {EmbedBuilder} = require("discord.js");
-const discord = require('discord.js');
+const { ApplicationCommandType, EmbedBuilder } = require('discord.js');
+const { RepeatMode } = require('distube');
+const config = require('../config/config.json');
+
+const EMBED_COLOR = config.embedColor || '#eb1616';
 
 module.exports = {
-    name: 'stoploop',
-    description: 'Parar loop de uma música!',
-    type: discord.ApplicationCommandType.ChatInput,
+  name: 'stoploop',
+  description: 'Parar loop de uma música!',
+  type: ApplicationCommandType.ChatInput,
 
-    run: async (client, interaction) => {
-        const queue = client.distube.getQueue(interaction)
-        if(!queue){
-            let embed = new EmbedBuilder()
-            .setTitle(`Que musica?`)
-            .setDescription('Ta perdido... use o help!')
-            .setColor("#eb1616")
-            .setDescription(`Acho que não tem musica...`)
+  run: async (client, interaction) => {
+    const queue = client.distube.getQueue(interaction);
+    if (!queue) {
+      const embed = new EmbedBuilder()
+        .setTitle('Que música?')
+        .setColor(EMBED_COLOR)
+        .setDescription('Acho que não tem música...');
 
-            return interaction.channel.send({embeds: [embed]});
-        }
-        const embed = new EmbedBuilder()
-            .setTitle(`Loop finalizado!`)
-            .setColor("#eb1616")
-            .setDescription(`Eu também ja estava enjoado...`)
-
-        await interaction.reply({embeds: [embed]});
-
-        mode = queue.setRepeatMode(0)
+      return interaction.reply({ embeds: [embed] });
     }
-}
+
+    queue.setRepeatMode(RepeatMode.DISABLED);
+    const embed = new EmbedBuilder()
+      .setTitle('Loop finalizado!')
+      .setColor(EMBED_COLOR)
+      .setDescription('Eu também já estava enjoado...');
+
+    return interaction.reply({ embeds: [embed] });
+  }
+};
