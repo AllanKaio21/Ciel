@@ -1,5 +1,6 @@
 const { ApplicationCommandType, EmbedBuilder } = require('discord.js');
 const config = require('../config/config.json');
+const { syncQueueToWebsite } = require('../utils/websiteSync.js');
 
 const EMBED_COLOR = config.embedColor || '#eb1616';
 
@@ -20,6 +21,7 @@ module.exports = {
     }
 
     const enabled = queue.toggleAutoplay();
+    void syncQueueToWebsite(queue);
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR)
       .setTitle('Autoplay!')

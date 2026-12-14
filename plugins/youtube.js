@@ -1,11 +1,15 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
 const { DisTubeError, ExtractorPlugin, Playlist, Song } = require('distube');
 
 const YOUTUBE_URL_REGEX = /^https?:\/\/(?:(?:www|m|music)\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/|live\/|embed\/|playlist\?list=|channel\/|c\/|user\/|@)|youtu\.be\/)[\w\-/?=&%#+.@]+$/i;
 const BOT_OR_AUTH_ERROR_REGEX = /sign in|not a bot|confirm your age|login|403|unavailable|cookies|forbidden|po token|bot/i;
+const PROXY_ENTRY_TTL_MS = 15 * 60 * 1000;
 
 function loadCookies(cookiesFile) {
   if (!cookiesFile) {
@@ -120,8 +124,14 @@ function pickThumbnail(info) {
 }
 
 class ResilientYouTubePlugin extends ExtractorPlugin {
+  #proxyServer = null;
+  #proxyPort = null;
+  #proxyStarting = null;
+  #proxyRoutes = new Map();
+
   /**
-   * Extractor de YouTube resiliente: usa `@distube/youtube` (ytdl-core v5) com fallback automático para `yt-dlp`.
+   * Extractor de YouTube resiliente: usa `@distube/youtube` (ytdl-core v5) via proxy loopback local
+   * (`ytdl.download()`) para evitar HTTP 403 no FFmpeg, com fallback automático para `yt-dlp`.
    * @param {object} [options]
    * @param {string} [options.cookiesFile]
    * @param {'auto'|'ytdl'|'yt-dlp'} [options.strategy]
@@ -199,7 +209,7 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
       }
     }
 
-    const info = await this.#runYtDlpJson(`ytsearch1:${query}`, ['--flat-playlist']);
+    const { info } = await this.#runYtDlpJson(`ytsearch1:${query}`, ['--flat-playlist']);
     const entry = Array.isArray(info?.entries) ? info.entries[0] : info;
     if (!entry) return null;
     return this.#buildSong(entry, options);
@@ -212,20 +222,62 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
 
     if (this.innerPlugin && this.strategy !== 'yt-dlp') {
       try {
-        const streamUrl = await this.innerPlugin.getStreamURL(song);
-        if (streamUrl) return streamUrl;
+        const info = await this.innerPlugin.ytdl.getInfo(song.url);
+        if (info?.formats?.length) {
+          this.#refreshSongMetadata(song, info);
+
+          if (info.playableAt && info.playableAt > Date.now()) {
+            await delay(info.playableAt - Date.now());
+          }
+
+          const isLive = Boolean(info.videoDetails?.isLive);
+          const bestFormat = info.formats
+            .filter((f) => f.hasAudio && (!isLive || f.isHLS))
+            .sort((a, b) => Number(b.audioBitrate || 0) - Number(a.audioBitrate || 0))[0];
+
+          this.logDebug(`Servindo áudio via proxy loopback ytdl.download() (${info.client || 'ytdl'}).`);
+          return await this.#registerProxyStream(
+            () => {
+              const stream = this.#createYtdlStream(info);
+              return {
+                stream,
+                cleanup: () => {
+                  if (!stream.destroyed) stream.destroy();
+                }
+              };
+            },
+            {
+              contentType: bestFormat?.mimeType?.split(';')[0] || 'audio/webm',
+              fallbackFactory:
+                this.strategy === 'auto'
+                  ? () =>
+                      this.#spawnYtDlpStream(song.url, {
+                        useCookies: this.useCookiesFirst && Boolean(this.netscapeFile),
+                        useJsRuntimes: true
+                      })
+                  : null
+            }
+          );
+        }
       } catch (error) {
         if (this.strategy === 'ytdl') throw error;
         this.logDebug(`inner getStreamURL falhou (${error.message}); tentando yt-dlp.`);
       }
     }
 
-    const info = await this.#runYtDlpJson(song.url, ['--no-playlist', '--format', 'ba/ba*']);
-    const streamUrl = info?.url || info?.requested_downloads?.[0]?.url;
-    if (!streamUrl) {
-      throw new DisTubeError('CANNOT_GET_STREAM_URL', song.toString());
-    }
-    return streamUrl;
+    const { info, useCookies, useJsRuntimes } = await this.#runYtDlpJson(song.url, [
+      '--no-playlist',
+      '--format',
+      'ba/ba*'
+    ]);
+
+    this.logDebug('Servindo áudio via proxy loopback yt-dlp.');
+    return await this.#registerProxyStream(
+      () => this.#spawnYtDlpStream(song.url, { useCookies, useJsRuntimes }),
+      {
+        contentType: info?.ext === 'm4a' ? 'audio/mp4' : 'audio/webm'
+      }
+    );
   }
 
   async getRelatedSongs(song) {
@@ -241,6 +293,242 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
       }
     }
     return [];
+  }
+
+  destroy() {
+    this.#proxyRoutes.clear();
+    if (this.#proxyServer) {
+      this.#proxyServer.closeAllConnections?.();
+      this.#proxyServer.close();
+      this.#proxyServer = null;
+      this.#proxyPort = null;
+    }
+  }
+
+  #createYtdlStream(info) {
+    const { Quality } = require('@distube/ytdl-core');
+    try {
+      return this.innerPlugin.ytdl.download(info, {
+        quality: Quality?.HighestAudio ?? 'highestaudio',
+        filter: { hasAudio: true }
+      });
+    } catch {
+      return this.innerPlugin.ytdl.download(info, {
+        filter: { hasAudio: true }
+      });
+    }
+  }
+
+  #spawnYtDlpStream(targetUrl, { useCookies, useJsRuntimes }) {
+    const args = [
+      '--no-warnings',
+      '--no-playlist',
+      '--format',
+      'ba/ba*',
+      ...(useJsRuntimes ? ['--js-runtimes', 'node'] : []),
+      ...(useCookies && this.netscapeFile ? ['--cookies', this.netscapeFile] : []),
+      '-o',
+      '-',
+      targetUrl
+    ];
+
+    const proc = spawn(this.ytDlpBinary, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+
+    proc.stderr?.on('data', (chunk) => {
+      const msg = chunk.toString().trim();
+      if (msg) this.logDebug(`[yt-dlp pipe] ${msg}`);
+    });
+
+    return {
+      stream: proc.stdout,
+      cleanup: () => {
+        if (!proc.killed) proc.kill('SIGKILL');
+      }
+    };
+  }
+
+  async #ensureProxyServer() {
+    if (this.#proxyPort) {
+      return this.#proxyPort;
+    }
+    if (this.#proxyStarting) {
+      return this.#proxyStarting;
+    }
+
+    this.#proxyStarting = new Promise((resolve, reject) => {
+      const server = http.createServer((req, res) => {
+        this.#handleProxyRequest(req, res);
+      });
+      server.on('error', (err) => {
+        this.#proxyStarting = null;
+        reject(err);
+      });
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        this.#proxyServer = server;
+        this.#proxyPort = addr.port;
+        this.#proxyStarting = null;
+        server.unref();
+        this.logDebug(`Proxy loopback iniciado em 127.0.0.1:${this.#proxyPort}`);
+        resolve(this.#proxyPort);
+      });
+    });
+
+    return this.#proxyStarting;
+  }
+
+  #pruneExpiredProxyRoutes() {
+    const cutoff = Date.now() - PROXY_ENTRY_TTL_MS;
+    for (const [token, entry] of this.#proxyRoutes.entries()) {
+      if (entry.createdAt < cutoff) {
+        this.#proxyRoutes.delete(token);
+      }
+    }
+  }
+
+  async #registerProxyStream(factory, { contentType = 'audio/webm', fallbackFactory = null } = {}) {
+    this.#pruneExpiredProxyRoutes();
+    const port = await this.#ensureProxyServer();
+    const token = crypto.randomBytes(16).toString('hex');
+    this.#proxyRoutes.set(token, {
+      factory,
+      fallbackFactory,
+      contentType,
+      createdAt: Date.now()
+    });
+    return `http://127.0.0.1:${port}/stream/${token}`;
+  }
+
+  #handleProxyRequest(req, res) {
+    const prefix = '/stream/';
+    if (req.method !== 'GET' || !req.url?.startsWith(prefix)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+
+    const token = req.url.slice(prefix.length).split('?')[0];
+    const entry = this.#proxyRoutes.get(token);
+    if (!entry) {
+      res.writeHead(404);
+      res.end('Stream not found');
+      return;
+    }
+
+    this.#pipeProxyFactory(req, res, entry.factory, entry.contentType, entry.fallbackFactory);
+  }
+
+  #pipeProxyFactory(req, res, factory, contentType, fallbackFactory) {
+    let handle;
+    try {
+      handle = factory();
+    } catch (error) {
+      if (fallbackFactory && !res.headersSent) {
+        return this.#pipeProxyFactory(req, res, fallbackFactory, contentType, null);
+      }
+      if (!res.headersSent) {
+        res.writeHead(502, { 'Content-Type': 'text/plain', Connection: 'close' });
+        res.end(error.message);
+      }
+      return;
+    }
+
+    const { stream, cleanup } = handle;
+    let cleaned = false;
+    let headersSent = false;
+    let switchedToFallback = false;
+
+    const safeCleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (stream && !stream.destroyed) {
+        stream.destroy();
+      }
+      try {
+        cleanup?.();
+      } catch {
+        // ignore cleanup errors
+      }
+    };
+
+    const sendHeaders = () => {
+      if (!headersSent && !res.headersSent) {
+        headersSent = true;
+        res.writeHead(200, {
+          'Content-Type': contentType || 'application/octet-stream',
+          'Cache-Control': 'no-store',
+          Connection: 'close'
+        });
+      }
+    };
+
+    const onDrain = () => {
+      if (!stream.destroyed) {
+        stream.resume();
+      }
+    };
+
+    const onReqClose = () => {
+      if (!switchedToFallback) {
+        safeCleanup();
+      }
+    };
+
+    res.on('drain', onDrain);
+    req.on('close', onReqClose);
+    res.on('close', onReqClose);
+
+    stream.on('data', (chunk) => {
+      sendHeaders();
+      if (!res.destroyed && !res.write(chunk)) {
+        stream.pause();
+      }
+    });
+
+    stream.on('end', () => {
+      if (switchedToFallback) return;
+      sendHeaders();
+      if (!res.writableEnded) {
+        res.end();
+      }
+      safeCleanup();
+    });
+
+    stream.on('error', (error) => {
+      this.logDebug(`Proxy stream falhou: ${error.message}`);
+      res.off('drain', onDrain);
+      req.off('close', onReqClose);
+      res.off('close', onReqClose);
+
+      if (!headersSent && !res.headersSent && fallbackFactory) {
+        switchedToFallback = true;
+        safeCleanup();
+        this.logDebug('Alternando proxy loopback para fallback yt-dlp.');
+        return this.#pipeProxyFactory(req, res, fallbackFactory, contentType, null);
+      }
+
+      safeCleanup();
+      if (!headersSent && !res.headersSent) {
+        res.writeHead(502, { 'Content-Type': 'text/plain', Connection: 'close' });
+        res.end(error.message);
+      } else if (!res.destroyed) {
+        res.destroy(error);
+      }
+    });
+  }
+
+  #refreshSongMetadata(song, info) {
+    const details = info?.videoDetails;
+    if (!details) return;
+    if (typeof details.isAgeRestricted === 'boolean') song.ageRestricted = details.isAgeRestricted;
+    if (details.viewCount !== undefined) song.views = details.viewCount ?? song.views;
+    if (details.likes !== undefined) song.likes = details.likes ?? song.likes;
+    const thumb = pickThumbnail(details);
+    if (thumb) song.thumbnail = thumb;
+    if (info.relatedVideos) song.related = info.relatedVideos;
   }
 
   #attachPlugin(resolved) {
@@ -290,7 +578,7 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
   async #resolveWithYtDlp(url, options) {
     const playlistMode = isPlaylistUrl(url);
     const args = playlistMode ? ['--flat-playlist'] : ['--no-playlist'];
-    const info = await this.#runYtDlpJson(url, args);
+    const { info } = await this.#runYtDlpJson(url, args);
 
     if (Array.isArray(info?.entries)) {
       const songs = info.entries
@@ -320,34 +608,38 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
   async #runYtDlpJson(target, extraArgs = []) {
     const initialCookies = this.useCookiesFirst && Boolean(this.netscapeFile);
     try {
-      return await this.#execYtDlp(target, extraArgs, {
+      const info = await this.#execYtDlp(target, extraArgs, {
         useCookies: initialCookies,
         useJsRuntimes: true
       });
+      return { info, useCookies: initialCookies, useJsRuntimes: true };
     } catch (firstError) {
       const msg = firstError.message || '';
 
       if (/no such option:\s*--js-runtimes/i.test(msg)) {
-        return this.#execYtDlp(target, extraArgs, {
+        const info = await this.#execYtDlp(target, extraArgs, {
           useCookies: initialCookies,
           useJsRuntimes: false
         });
+        return { info, useCookies: initialCookies, useJsRuntimes: false };
       }
 
       if (!initialCookies && this.netscapeFile && BOT_OR_AUTH_ERROR_REGEX.test(msg)) {
         this.logDebug('yt-dlp exigiu autenticação; tentando novamente com cookies.');
-        return this.#execYtDlp(target, extraArgs, {
+        const info = await this.#execYtDlp(target, extraArgs, {
           useCookies: true,
           useJsRuntimes: true
         });
+        return { info, useCookies: true, useJsRuntimes: true };
       }
 
       if (initialCookies && BOT_OR_AUTH_ERROR_REGEX.test(msg)) {
         this.logDebug('yt-dlp falhou com cookies; tentando novamente sem cookies.');
-        return this.#execYtDlp(target, extraArgs, {
+        const info = await this.#execYtDlp(target, extraArgs, {
           useCookies: false,
           useJsRuntimes: true
         });
+        return { info, useCookies: false, useJsRuntimes: true };
       }
 
       throw firstError;
@@ -394,4 +686,6 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
   }
 }
 
-module.exports = { ResilientYouTubePlugin };
+module.exports = {
+  ResilientYouTubePlugin
+};

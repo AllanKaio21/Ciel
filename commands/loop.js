@@ -1,6 +1,7 @@
 const { ApplicationCommandOptionType, ApplicationCommandType, EmbedBuilder } = require('discord.js');
 const { RepeatMode } = require('distube');
 const config = require('../config/config.json');
+const { syncQueueToWebsite } = require('../utils/websiteSync.js');
 
 const EMBED_COLOR = config.embedColor || '#eb1616';
 
@@ -42,6 +43,7 @@ module.exports = {
     const rawMode = interaction.options.getString('modo');
     const selectedMode = rawMode !== null ? Number(rawMode) : RepeatMode.SONG;
     const activeMode = queue.setRepeatMode(selectedMode);
+    void syncQueueToWebsite(queue);
 
     const embed = new EmbedBuilder()
       .setTitle('Loop!')

@@ -1,6 +1,7 @@
 const { ApplicationCommandType, EmbedBuilder } = require('discord.js');
 const { RepeatMode } = require('distube');
 const config = require('../config/config.json');
+const { syncQueueToWebsite } = require('../utils/websiteSync.js');
 
 const EMBED_COLOR = config.embedColor || '#eb1616';
 
@@ -21,6 +22,7 @@ module.exports = {
     }
 
     queue.setRepeatMode(RepeatMode.DISABLED);
+    void syncQueueToWebsite(queue);
     const embed = new EmbedBuilder()
       .setTitle('Loop finalizado!')
       .setColor(EMBED_COLOR)

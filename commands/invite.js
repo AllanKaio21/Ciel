@@ -9,7 +9,7 @@ module.exports = {
   type: ApplicationCommandType.ChatInput,
 
   run: async (client, interaction) => {
-    const id = config.clientId || client.user.id;
+    const id = process.env.DISCORD_CLIENT_ID || client.user.id;
     const inviteUrl = `https://discord.com/oauth2/authorize?client_id=${id}&permissions=8&scope=applications.commands%20bot`;
 
     const embed = new EmbedBuilder()

@@ -1,5 +1,6 @@
 const { ApplicationCommandType, EmbedBuilder } = require('discord.js');
 const config = require('../config/config.json');
+const { syncIdleToWebsite } = require('../utils/websiteSync.js');
 
 const EMBED_COLOR = config.embedColor || '#eb1616';
 
@@ -21,6 +22,7 @@ module.exports = {
 
     await queue.stop();
     client.distube.voices.leave(interaction);
+    void syncIdleToWebsite();
 
     const embed = new EmbedBuilder()
       .setTitle('Ta, parei!')

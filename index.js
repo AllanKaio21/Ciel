@@ -1,3 +1,4 @@
+require('dotenv').config();
 const { spawnSync } = require('node:child_process');
 const { DisTube } = require('distube');
 const Discord = require('discord.js');
@@ -7,7 +8,6 @@ const { SoundCloudPlugin } = require('@distube/soundcloud');
 const { YtDlpPlugin } = require('@distube/yt-dlp');
 const { DirectLinkPlugin } = require('@distube/direct-link');
 const ffmpegStatic = require('ffmpeg-static');
-const config = require('./config/config.json');
 const { ResilientYouTubePlugin } = require('./plugins/youtube.js');
 
 function resolveFfmpegPath() {
@@ -30,19 +30,31 @@ const client = new Discord.Client({
 client.slashCommands = new Discord.Collection();
 require('./handler')(client);
 
+const isDebug = String(process.env.DEBUG).toLowerCase() === 'true';
+const useCookiesFirst = String(process.env.USE_COOKIES_FIRST).toLowerCase() === 'true';
+const youtubeStrategy = process.env.YOUTUBE_STRATEGY || 'auto';
+
 const spotifyOptions =
-  config.spyId && config.spySecret
-    ? { api: { clientId: config.spyId, clientSecret: config.spySecret } }
+  process.env.SPOTIFY_CLIENT_ID && process.env.SPOTIFY_CLIENT_SECRET
+    ? {
+        api: {
+          clientId: process.env.SPOTIFY_CLIENT_ID,
+          clientSecret: process.env.SPOTIFY_CLIENT_SECRET
+        }
+      }
     : {};
+
+const ffmpegPath = resolveFfmpegPath();
+console.log(`[Ciel] FFmpeg: ${ffmpegPath} | YouTube strategy: ${youtubeStrategy}`);
 
 client.distube = new DisTube(client, {
   plugins: [
     new ResilientYouTubePlugin({
-      cookiesFile: config.cookiesFile,
-      strategy: config.youtubeStrategy || 'auto',
-      useCookiesFirst: Boolean(config.useCookiesFirst),
-      ytDlpPath: config.ytDlpPath,
-      debug: Boolean(config.debug)
+      cookiesFile: process.env.COOKIES_FILE || '',
+      strategy: youtubeStrategy,
+      useCookiesFirst,
+      ytDlpPath: process.env.YT_DLP_PATH || '',
+      debug: isDebug
     }),
     new SpotifyPlugin(spotifyOptions),
     new SoundCloudPlugin(),
@@ -50,7 +62,7 @@ client.distube = new DisTube(client, {
     new YtDlpPlugin({ update: false })
   ],
   ffmpeg: {
-    path: resolveFfmpegPath()
+    path: ffmpegPath
   },
   nsfw: true,
   emitNewSongOnly: true,
@@ -111,4 +123,9 @@ process.on('uncaughtException', (error) => {
   console.error('[UncaughtException]', error);
 });
 
-client.login(config.TOKEN);
+if (!process.env.DISCORD_TOKEN) {
+  console.error('[Ciel] DISCORD_TOKEN não configurado no arquivo .env.');
+  process.exit(1);
+}
+
+client.login(process.env.DISCORD_TOKEN);

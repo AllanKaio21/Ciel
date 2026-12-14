@@ -6,35 +6,48 @@ Bot de música Ciel, desenvolvido em Node.js com `discord.js` v14 e `distube` v5
 - **FFmpeg**: instalado no sistema ou provido via `ffmpeg-static`
 - **yt-dlp**: instalado no `PATH` ou baixado automaticamente pelo `@distube/yt-dlp`
 
-## Configuração (`config/config.json`)
-Preencha seus tokens e ajuste as opções conforme necessário:
+## Configuração
+
+### Variáveis de ambiente (`.env`)
+Copie o arquivo `.env.example` para `.env` e preencha seus tokens e opções de ambiente (carregadas automaticamente via `dotenv`):
+- `DISCORD_TOKEN`: token do bot no Discord
+- `DISCORD_CLIENT_ID`: ID da aplicação do bot
+- `DISCORD_GUILD_ID`: (opcional) ID da guilda padrão usada pelo `events/deploy-commands.js`
+- `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET`: credenciais da API do Spotify (necessárias para o `/search`)
+- `COOKIES_FILE`: caminho para `cookies.json` (array JSON de cookies) ou `cookies.txt` (formato Netscape) do YouTube
+- `YOUTUBE_STRATEGY`: `auto` (tenta `@distube/youtube` e faz fallback para `yt-dlp`), `yt-dlp` (sempre `yt-dlp`) ou `ytdl` (apenas `@distube/youtube`)
+- `USE_COOKIES_FIRST`: `false` (tenta sem cookies e usa cookies automaticamente se o YouTube exigir autenticação) ou `true` (sempre envia cookies primeiro — útil em VPS)
+- `YT_DLP_PATH`: caminho customizado para o executável `yt-dlp` (vazio = detecção automática)
+- `WEBSITE_WEBHOOK_URL`: URL do webhook para sincronizar "Tocando agora" no site (ex.: `https://<SEU-DOMINIO>.vercel.app/api/discord-webhook`)
+- `CIEL_WEBHOOK_SECRET`: segredo compartilhado com o site (mesmo valor de `CIEL_WEBHOOK_SECRET` na Vercel)
+- `DEBUG`: `false` ou `true` para logs detalhados do DisTube, do extrator de YouTube e do webhook do site
+
+### Aparência e comportamento (`config/config.json`)
+Armazena apenas configurações estáticas do bot (sem segredos):
 - `prefix`: prefixo exibido no `/help` e presença
-- `TOKEN`: token do bot no Discord
-- `clientId`: ID da aplicação do bot
-- `spyId` / `spySecret`: credenciais da API do Spotify (necessárias para o `/search`)
 - `embedColor`: cor padrão dos embeds (padrão: `#eb1616`)
 - `cooldownSeconds`: tempo de cooldown por servidor em segundos (padrão: `5`)
 - `defaultVolume`: volume inicial da fila (padrão: `50`)
-- `cookiesFile`: caminho para `cookies.json` (array JSON de cookies) ou `cookies.txt` (formato Netscape) do YouTube
-- `youtubeStrategy`: `"auto"` (tenta `@distube/youtube` e faz fallback para `yt-dlp`), `"yt-dlp"` (sempre `yt-dlp`) ou `"ytdl"` (apenas `@distube/youtube`)
-- `useCookiesFirst`: `false` (tenta sem cookies e usa cookies automaticamente se o YouTube exigir autenticação) ou `true` (sempre envia cookies primeiro — útil em VPS)
-- `ytDlpPath`: caminho customizado para o executável `yt-dlp` (vazio = detecção automática)
-- `debug`: `false` ou `true` para logs detalhados do DisTube e do extrator de YouTube
 - `emoji`: ícones usados nas respostas
 
+### Sincronização com Site ("Tocando Agora" via Webhook HTTP)
+- O envio é **opcional**: se `WEBSITE_WEBHOOK_URL` ou `CIEL_WEBHOOK_SECRET` estiverem vazios no `.env`, o bot ignora os envios silenciosamente sem afetar o player.
+- Quando configurados, [utils/websiteSync.js](utils/websiteSync.js) envia `POST` JSON com `Authorization: Bearer <segredo>` e timeout de `4000ms` nos eventos do player e comandos ao vivo (`/pause`, `/resume`, `/volume`, `/filter`, `/loop`, `/stoploop`, `/autoplay`, `/seek`, `/shuffle`, `/stop`, `/leave`).
+
 ### Cookies do YouTube (contra bloqueios / "Sign in to confirm you're not a bot")
-- Caso rode o bot em VPS/datacenter ou enfrente bloqueios do YouTube, exporte cookies de uma conta secundária em aba anônima (formato JSON ou Netscape `cookies.txt`) e aponte em `cookiesFile` no `config/config.json`.
+- Caso rode o bot em VPS/datacenter ou enfrente bloqueios do YouTube, exporte cookies de uma conta secundária em aba anônima (formato JSON ou Netscape `cookies.txt`) e aponte em `COOKIES_FILE` no `.env`.
 
 ## Inicializar localmente
 ```bash
 npm install
+cp .env.example .env
 npm start
 ```
 
 ## Inicializar com Dockerfile
 ```bash
 docker build -t ciel .
-docker run -d --name ciel ciel
+docker run -d --name ciel --env-file .env ciel
 ```
 
 ## Comandos disponíveis (22)

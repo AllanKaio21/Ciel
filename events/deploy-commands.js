@@ -1,9 +1,15 @@
+require('dotenv').config();
 const { REST, Routes } = require('discord.js');
 const fs = require('node:fs');
 const path = require('node:path');
-const { clientId, TOKEN, guildId } = require('../config/config.json');
 
-module.exports.run = async (targetGuildId = guildId || '690916695014899734') => {
+module.exports.run = async (targetGuildId = process.env.DISCORD_GUILD_ID || '690916695014899734') => {
+  const token = process.env.DISCORD_TOKEN;
+  const clientId = process.env.DISCORD_CLIENT_ID;
+
+  if (!token || !clientId) {
+    throw new Error('DISCORD_TOKEN e DISCORD_CLIENT_ID devem estar configurados no .env.');
+  }
   const commands = [];
   const commandsPath = path.join(__dirname, '../commands');
   const commandFiles = fs.readdirSync(commandsPath).filter((file) => file.endsWith('.js'));
@@ -19,7 +25,7 @@ module.exports.run = async (targetGuildId = guildId || '690916695014899734') => 
     });
   }
 
-  const rest = new REST({ version: '10' }).setToken(TOKEN);
+  const rest = new REST({ version: '10' }).setToken(token);
 
   try {
     console.log(`Started refreshing ${commands.length} application (/) commands.`);

@@ -1,5 +1,6 @@
 const { ApplicationCommandOptionType, ApplicationCommandType, EmbedBuilder } = require('discord.js');
 const config = require('../config/config.json');
+const { syncQueueToWebsite } = require('../utils/websiteSync.js');
 
 const EMBED_COLOR = config.embedColor || '#eb1616';
 
@@ -46,6 +47,8 @@ module.exports = {
     } else {
       queue.filters.add(effect);
     }
+
+    void syncQueueToWebsite(queue);
 
     const active = queue.filters.names.length ? queue.filters.names.join(', ') : 'Nenhum';
     const embed = new EmbedBuilder()

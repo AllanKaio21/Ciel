@@ -1,12 +1,11 @@
 const Spotify = require('spotify-get');
-const config = require('../config/config.json');
 
 const client =
-  config.spyId && config.spySecret
+  process.env.SPOTIFY_CLIENT_ID && process.env.SPOTIFY_CLIENT_SECRET
     ? new Spotify({
         consumer: {
-          key: config.spyId,
-          secret: config.spySecret
+          key: process.env.SPOTIFY_CLIENT_ID,
+          secret: process.env.SPOTIFY_CLIENT_SECRET
         }
       })
     : null;
@@ -14,7 +13,7 @@ const client =
 module.exports = {
   async search(query, type) {
     if (!client) {
-      throw new Error('Credenciais do Spotify (spyId / spySecret) não configuradas em config/config.json.');
+      throw new Error('Credenciais do Spotify (SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET) não configuradas no arquivo .env.');
     }
 
     const data = await client.search({

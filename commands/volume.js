@@ -1,5 +1,6 @@
 const { ApplicationCommandOptionType, ApplicationCommandType, EmbedBuilder } = require('discord.js');
 const config = require('../config/config.json');
+const { syncQueueToWebsite } = require('../utils/websiteSync.js');
 
 const EMBED_COLOR = config.embedColor || '#eb1616';
 
@@ -36,6 +37,7 @@ module.exports = {
     }
 
     queue.setVolume(vol);
+    void syncQueueToWebsite(queue, { volume: vol });
     const filled = Math.round(vol / 5);
     const bar = `${'█'.repeat(filled)}${'░'.repeat(20 - filled)}`;
 

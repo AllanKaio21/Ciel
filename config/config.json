@@ -1,15 +1,14 @@
 {
-    "prefix":"/",
-    "TOKEN": "",
-    "clientId": "",
-    "spyId": "",
-    "spySecret": "",
-    "emoji": {
-        "play": "▶️",
-        "stop": "⏹️",
-        "queue": "📄",
-        "success": "☑️",
-        "repeat": "🔁",
-        "error": "❌"
-      }
+  "prefix": "/",
+  "embedColor": "#eb1616",
+  "cooldownSeconds": 5,
+  "defaultVolume": 50,
+  "emoji": {
+    "play": "▶️",
+    "stop": "⏹️",
+    "queue": "📄",
+    "success": "☑️",
+    "repeat": "🔁",
+    "error": "❌"
+  }
 }
