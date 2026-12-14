@@ -3,7 +3,8 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { PassThrough } = require('node:stream');
+const { PassThrough, Readable } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
 const { spawn, spawnSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { DisTubeError, ExtractorPlugin, Playlist, Song } = require('distube');
@@ -11,6 +12,9 @@ const { DisTubeError, ExtractorPlugin, Playlist, Song } = require('distube');
 const YOUTUBE_URL_REGEX = /^https?:\/\/(?:(?:www|m|music)\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/|live\/|embed\/|playlist\?list=|channel\/|c\/|user\/|@)|youtu\.be\/)[\w\-/?=&%#+.@]+$/i;
 const BOT_OR_AUTH_ERROR_REGEX = /sign in|not a bot|confirm your age|login|403|unavailable|cookies|forbidden|po token|bot/i;
 const PROXY_ENTRY_TTL_MS = 15 * 60 * 1000;
+const YTDL_LIGHTWEIGHT_CLIENTS = ['visionos', 'web_embedded', 'tv'];
+const YTDLP_COOKIELESS_CLIENTS = 'android_vr,tv_embedded,web_embedded';
+const YTDLP_COOKIE_CLIENTS = 'tv_embedded,web_embedded,tv';
 
 function loadCookies(cookiesFile) {
   if (!cookiesFile) {
@@ -94,11 +98,32 @@ function getYtDlpDownloadAssets() {
   if (process.platform === 'win32') return ['yt-dlp.exe'];
   if (process.platform === 'darwin') return ['yt-dlp_macos', 'yt-dlp'];
   if (process.platform === 'linux') {
-    if (process.arch === 'arm64') return ['yt-dlp_linux_aarch64', 'yt-dlp'];
-    if (process.arch === 'arm') return ['yt-dlp_linux_armv7l', 'yt-dlp'];
-    return ['yt-dlp_linux', 'yt-dlp'];
+    const standalone =
+      process.arch === 'arm64'
+        ? 'yt-dlp_linux_aarch64'
+        : process.arch === 'arm'
+          ? 'yt-dlp_linux_armv7l'
+          : 'yt-dlp_linux';
+    if (isWorkingExecutable('python3')) {
+      return ['yt-dlp', standalone];
+    }
+    return [standalone, 'yt-dlp'];
   }
   return ['yt-dlp'];
+}
+
+function getWritableYtDlpTarget() {
+  for (const targetPath of getYtDlpInstallTargets()) {
+    try {
+      const dir = path.dirname(targetPath);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      return targetPath;
+    } catch {
+      // tenta próximo diretório gravável
+    }
+  }
+  return null;
 }
 
 function getYtDlpInstallTargets() {
@@ -185,9 +210,13 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
     if (this.strategy !== 'yt-dlp') {
       try {
         const { YouTubePlugin } = require('@distube/youtube');
-        this.innerPlugin = new YouTubePlugin(
-          this.cookieObjects ? { cookies: this.cookieObjects } : {}
-        );
+        this.innerPlugin = new YouTubePlugin({
+          ...(this.cookieObjects ? { cookies: this.cookieObjects } : {}),
+          ytdlOptions: {
+            clients: YTDL_LIGHTWEIGHT_CLIENTS,
+            getPoToken: () => Promise.reject(new Error('PO token desativado para economizar memória'))
+          }
+        });
       } catch (error) {
         console.warn(`[YouTube] @distube/youtube indisponível (${error.message}). Usando yt-dlp.`);
       }
@@ -270,22 +299,18 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
             await this.#ensureYtDlpBinary();
           }
 
-          const initialCookies = this.useCookiesFirst && Boolean(this.netscapeFile);
           const fallbackFactories = [];
           if (this.strategy === 'auto' && this.ytDlpBinary) {
-            fallbackFactories.push(() =>
-              this.#spawnYtDlpStream(song.url, {
-                useCookies: initialCookies,
-                useJsRuntimes: true
-              })
-            );
+            const first = this.useCookiesFirst && this.netscapeFile
+              ? { useCookies: true, useJsRuntimes: false, playerClient: YTDLP_COOKIE_CLIENTS }
+              : { useCookies: false, useJsRuntimes: false, playerClient: YTDLP_COOKIELESS_CLIENTS };
+            fallbackFactories.push(() => this.#spawnYtDlpStream(song.url, first));
+
             if (this.netscapeFile) {
-              fallbackFactories.push(() =>
-                this.#spawnYtDlpStream(song.url, {
-                  useCookies: !initialCookies,
-                  useJsRuntimes: true
-                })
-              );
+              const second = first.useCookies
+                ? { useCookies: false, useJsRuntimes: false, playerClient: YTDLP_COOKIELESS_CLIENTS }
+                : { useCookies: true, useJsRuntimes: false, playerClient: YTDLP_COOKIE_CLIENTS };
+              fallbackFactories.push(() => this.#spawnYtDlpStream(song.url, second));
             }
           }
 
@@ -312,18 +337,36 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
       }
     }
 
-    const { info, useCookies, useJsRuntimes } = await this.#runYtDlpJson(song.url, [
+    const { info, useCookies, useJsRuntimes, playerClient } = await this.#runYtDlpJson(song.url, [
       '--no-playlist',
       '--format',
       'ba/ba*'
     ]);
 
+    const contentType = info?.ext === 'm4a' ? 'audio/mp4' : 'audio/webm';
+    const isDirectHttp =
+      typeof info?.url === 'string' &&
+      /^https?:\/\//i.test(info.url) &&
+      (!info.protocol || info.protocol === 'https' || info.protocol === 'http') &&
+      !/\.m3u8(?:$|\?)/i.test(info.url);
+
+    if (isDirectHttp) {
+      this.logDebug('Servindo áudio via proxy loopback HTTP direto (baixo uso de RAM).');
+      return await this.#registerProxyStream(
+        () => this.#fetchDirectAudioStream(info.url, info.http_headers),
+        {
+          contentType,
+          fallbackFactories: [
+            () => this.#spawnYtDlpStream(song.url, { useCookies, useJsRuntimes, playerClient })
+          ]
+        }
+      );
+    }
+
     this.logDebug('Servindo áudio via proxy loopback yt-dlp.');
     return await this.#registerProxyStream(
-      () => this.#spawnYtDlpStream(song.url, { useCookies, useJsRuntimes }),
-      {
-        contentType: info?.ext === 'm4a' ? 'audio/mp4' : 'audio/webm'
-      }
+      () => this.#spawnYtDlpStream(song.url, { useCookies, useJsRuntimes, playerClient }),
+      { contentType }
     );
   }
 
@@ -369,11 +412,16 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
 
     this.#ytDlpEnsuring = (async () => {
       const assets = getYtDlpDownloadAssets();
-      const targets = getYtDlpInstallTargets();
-      let lastError = null;
+      const targetPath = getWritableYtDlpTarget();
+      if (!targetPath) {
+        console.warn('[YouTube] Nenhum diretório gravável encontrado para salvar o yt-dlp.');
+        return null;
+      }
 
+      let lastError = null;
       for (const asset of assets) {
         const url = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${asset}`;
+        const tmpPath = `${targetPath}.${process.pid}.tmp`;
         try {
           console.log(`[YouTube] Binário yt-dlp não encontrado; baixando ${asset}...`);
           const response = await fetch(url, {
@@ -382,38 +430,33 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
             signal: AbortSignal.timeout(60_000)
           });
 
-          if (!response.ok) {
+          if (!response.ok || !response.body) {
             throw new Error(`HTTP ${response.status} ao baixar ${asset}`);
           }
 
-          const buffer = Buffer.from(await response.arrayBuffer());
-          if (buffer.length < 100_000) {
-            throw new Error(`Arquivo baixado inválido (${buffer.length} bytes) para ${asset}`);
+          await pipeline(
+            Readable.fromWeb(response.body),
+            fs.createWriteStream(tmpPath, { mode: 0o755 })
+          );
+
+          const size = fs.statSync(tmpPath).size;
+          if (size < 100_000) {
+            throw new Error(`Arquivo baixado inválido (${size} bytes) para ${asset}`);
           }
 
-          for (const targetPath of targets) {
-            const tmpPath = `${targetPath}.${process.pid}.tmp`;
-            try {
-              fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-              fs.writeFileSync(tmpPath, buffer, { mode: 0o755 });
-              fs.chmodSync(tmpPath, 0o755);
-              fs.renameSync(tmpPath, targetPath);
+          fs.chmodSync(tmpPath, 0o755);
+          fs.renameSync(tmpPath, targetPath);
 
-              if (isWorkingExecutable(targetPath)) {
-                this.ytDlpBinary = targetPath;
-                console.log(`[YouTube] yt-dlp pronto em ${targetPath} (${asset}).`);
-                return targetPath;
-              }
-
-              fs.rmSync(targetPath, { force: true });
-              lastError = new Error(`Binário ${asset} não é executável neste ambiente`);
-              break;
-            } catch (writeErr) {
-              fs.rmSync(tmpPath, { force: true });
-              lastError = writeErr;
-            }
+          if (isWorkingExecutable(targetPath)) {
+            this.ytDlpBinary = targetPath;
+            console.log(`[YouTube] yt-dlp pronto em ${targetPath} (${asset}).`);
+            return targetPath;
           }
+
+          fs.rmSync(targetPath, { force: true });
+          lastError = new Error(`Binário ${asset} não é executável neste ambiente`);
         } catch (downloadErr) {
+          fs.rmSync(tmpPath, { force: true });
           lastError = downloadErr;
         }
       }
@@ -430,19 +473,60 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
   }
 
   #createYtdlStream(info) {
+    const streamOptions = {
+      filter: { hasAudio: true },
+      chunkSize: 1024 * 1024,
+      highWaterMark: 64 * 1024
+    };
     try {
       return this.innerPlugin.ytdl.download(info, {
-        quality: 'highestaudio',
-        filter: { hasAudio: true }
+        ...streamOptions,
+        quality: 'highestaudio'
       });
     } catch {
-      return this.innerPlugin.ytdl.download(info, {
-        filter: { hasAudio: true }
-      });
+      return this.innerPlugin.ytdl.download(info, streamOptions);
     }
   }
 
-  #spawnYtDlpStream(targetUrl, { useCookies, useJsRuntimes }) {
+  #fetchDirectAudioStream(targetUrl, httpHeaders = {}) {
+    const output = new PassThrough({ highWaterMark: 64 * 1024 });
+    const controller = new AbortController();
+    const headers = { ...httpHeaders };
+    delete headers['Accept-Encoding'];
+    delete headers['accept-encoding'];
+
+    let upstream = null;
+    fetch(targetUrl, {
+      headers,
+      redirect: 'follow',
+      signal: controller.signal
+    })
+      .then((response) => {
+        if (!response.ok || !response.body) {
+          throw new Error(`HTTP ${response.status} ao obter stream direto de áudio`);
+        }
+        upstream = Readable.fromWeb(response.body);
+        upstream.on('error', (err) => {
+          if (!output.destroyed) output.destroy(err);
+        });
+        upstream.pipe(output);
+      })
+      .catch((error) => {
+        if (error?.name === 'AbortError' || output.destroyed) return;
+        output.destroy(error);
+      });
+
+    return {
+      stream: output,
+      cleanup: () => {
+        controller.abort();
+        if (upstream && !upstream.destroyed) upstream.destroy();
+        if (!output.destroyed) output.destroy();
+      }
+    };
+  }
+
+  #spawnYtDlpStream(targetUrl, { useCookies, useJsRuntimes, playerClient = null }) {
     if (!this.ytDlpBinary) {
       throw new Error('Binário yt-dlp indisponível.');
     }
@@ -452,6 +536,7 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
       '--no-playlist',
       '--format',
       'ba/ba*',
+      ...(playerClient ? ['--extractor-args', `youtube:player_client=${playerClient}`] : []),
       ...(useJsRuntimes ? ['--js-runtimes', 'node'] : []),
       ...(useCookies && this.netscapeFile ? ['--cookies', this.netscapeFile] : []),
       '-o',
@@ -459,7 +544,7 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
       targetUrl
     ];
 
-    const output = new PassThrough();
+    const output = new PassThrough({ highWaterMark: 64 * 1024 });
     const proc = spawn(this.ytDlpBinary, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
@@ -789,6 +874,38 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
     return this.#buildSong(info, options);
   }
 
+  #buildYtDlpAttempts() {
+    const hasCookies = Boolean(this.netscapeFile);
+    const cookielessFast = {
+      useCookies: false,
+      useJsRuntimes: false,
+      playerClient: YTDLP_COOKIELESS_CLIENTS
+    };
+    const withCookiesEmbed = {
+      useCookies: true,
+      useJsRuntimes: false,
+      playerClient: YTDLP_COOKIE_CLIENTS
+    };
+    const withCookiesDefault = {
+      useCookies: true,
+      useJsRuntimes: true,
+      playerClient: null
+    };
+    const cookielessDefault = {
+      useCookies: false,
+      useJsRuntimes: true,
+      playerClient: null
+    };
+
+    if (this.useCookiesFirst && hasCookies) {
+      return [withCookiesEmbed, cookielessFast, withCookiesDefault, cookielessDefault];
+    }
+    if (hasCookies) {
+      return [cookielessFast, withCookiesEmbed, withCookiesDefault];
+    }
+    return [cookielessFast, cookielessDefault];
+  }
+
   async #runYtDlpJson(target, extraArgs = []) {
     await this.#ensureYtDlpBinary();
     if (!this.ytDlpBinary) {
@@ -798,51 +915,50 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
       );
     }
 
-    const initialCookies = this.useCookiesFirst && Boolean(this.netscapeFile);
-    try {
-      const info = await this.#execYtDlp(target, extraArgs, {
-        useCookies: initialCookies,
-        useJsRuntimes: true
-      });
-      return { info, useCookies: initialCookies, useJsRuntimes: true };
-    } catch (firstError) {
-      const msg = firstError.message || '';
+    const attempts = this.#buildYtDlpAttempts();
+    let lastError = null;
 
-      if (/no such option:\s*--js-runtimes/i.test(msg)) {
-        const info = await this.#execYtDlp(target, extraArgs, {
-          useCookies: initialCookies,
-          useJsRuntimes: false
-        });
-        return { info, useCookies: initialCookies, useJsRuntimes: false };
+    for (const attempt of attempts) {
+      try {
+        const info = await this.#execYtDlp(target, extraArgs, attempt);
+        return { info, ...attempt };
+      } catch (error) {
+        const msg = error.message || '';
+        lastError = error;
+
+        if (attempt.useJsRuntimes && /no such option:\s*--js-runtimes/i.test(msg)) {
+          try {
+            const retryAttempt = { ...attempt, useJsRuntimes: false };
+            const info = await this.#execYtDlp(target, extraArgs, retryAttempt);
+            return { info, ...retryAttempt };
+          } catch (retryError) {
+            lastError = retryError;
+          }
+        }
+
+        this.logDebug(
+          `yt-dlp tentativa (cookies=${attempt.useCookies}, client=${attempt.playerClient || 'default'}) falhou: ${msg.slice(0, 140)}`
+        );
       }
-
-      if (!initialCookies && this.netscapeFile && BOT_OR_AUTH_ERROR_REGEX.test(msg)) {
-        this.logDebug('yt-dlp exigiu autenticação; tentando novamente com cookies.');
-        const info = await this.#execYtDlp(target, extraArgs, {
-          useCookies: true,
-          useJsRuntimes: true
-        });
-        return { info, useCookies: true, useJsRuntimes: true };
-      }
-
-      if (initialCookies && BOT_OR_AUTH_ERROR_REGEX.test(msg)) {
-        this.logDebug('yt-dlp falhou com cookies; tentando novamente sem cookies.');
-        const info = await this.#execYtDlp(target, extraArgs, {
-          useCookies: false,
-          useJsRuntimes: true
-        });
-        return { info, useCookies: false, useJsRuntimes: true };
-      }
-
-      throw firstError;
     }
+
+    const finalMsg = lastError?.message || 'Erro desconhecido no yt-dlp.';
+    if (BOT_OR_AUTH_ERROR_REGEX.test(finalMsg)) {
+      throw new DisTubeError(
+        'YTDLP_ERROR',
+        'YouTube bloqueou o IP do servidor exigindo login. Atualize o arquivo cookies.json (exportado de uma aba anônima recém-aberta) e reinicie o bot.'
+      );
+    }
+    throw lastError;
   }
 
-  #execYtDlp(target, extraArgs, { useCookies, useJsRuntimes }) {
+  #execYtDlp(target, extraArgs, { useCookies, useJsRuntimes, playerClient = null }) {
     const args = [
       '--no-warnings',
       '--skip-download',
+      '--no-check-formats',
       '--dump-single-json',
+      ...(playerClient ? ['--extractor-args', `youtube:player_client=${playerClient}`] : []),
       ...(useJsRuntimes ? ['--js-runtimes', 'node'] : []),
       ...(useCookies && this.netscapeFile ? ['--cookies', this.netscapeFile] : []),
       ...extraArgs,
