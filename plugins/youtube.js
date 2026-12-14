@@ -70,7 +70,8 @@ function loadCookies(cookiesFile) {
     }
 
     const cookieObjects = [];
-    for (const line of raw.split(/\r?\n/)) {
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.startsWith('#HttpOnly_') ? rawLine.slice('#HttpOnly_'.length) : rawLine;
       if (!line || line.startsWith('#')) continue;
       const parts = line.split('\t');
       if (parts.length >= 7 && parts[5]) {
@@ -292,8 +293,13 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
 
           const isLive = Boolean(info.videoDetails?.isLive);
           const bestFormat = info.formats
-            .filter((f) => f.hasAudio && (!isLive || f.isHLS))
+            .filter((f) => f.hasAudio && Boolean(f.url) && (!isLive || f.isHLS))
             .sort((a, b) => Number(b.audioBitrate || 0) - Number(a.audioBitrate || 0))[0];
+
+          if (!bestFormat && this.strategy === 'auto') {
+            this.logDebug('inner getInfo retornou apenas formatos SABR sem URL direta; usando yt-dlp.');
+            throw new Error('Sem formato com URL direta disponível sem PO token.');
+          }
 
           if (this.strategy === 'auto' && !this.ytDlpBinary) {
             await this.#ensureYtDlpBinary();
@@ -474,7 +480,7 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
 
   #createYtdlStream(info) {
     const streamOptions = {
-      filter: { hasAudio: true },
+      filter: [(f) => f.hasAudio && Boolean(f.url), { hasAudio: true }],
       chunkSize: 1024 * 1024,
       highWaterMark: 64 * 1024
     };
