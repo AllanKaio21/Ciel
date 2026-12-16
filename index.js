@@ -45,6 +45,7 @@ const spotifyOptions =
     : {};
 
 const ffmpegPath = resolveFfmpegPath();
+const soundCloudPlugin = new SoundCloudPlugin();
 console.log(`[Ciel] FFmpeg: ${ffmpegPath} | YouTube strategy: ${youtubeStrategy}`);
 
 client.distube = new DisTube(client, {
@@ -54,10 +55,12 @@ client.distube = new DisTube(client, {
       strategy: youtubeStrategy,
       useCookiesFirst,
       ytDlpPath: process.env.YT_DLP_PATH || '',
+      proxyUrl: process.env.YOUTUBE_PROXY || '',
+      fallbackSoundCloud: soundCloudPlugin,
       debug: isDebug
     }),
     new SpotifyPlugin(spotifyOptions),
-    new SoundCloudPlugin(),
+    soundCloudPlugin,
     new DirectLinkPlugin(),
     new YtDlpPlugin({ update: false })
   ],

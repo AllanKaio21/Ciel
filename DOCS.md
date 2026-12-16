@@ -110,6 +110,7 @@ Carregadas automaticamente via `require('dotenv').config()` na primeira linha de
 | `YOUTUBE_STRATEGY` | Não | `auto` | Estratégia do extrator: `auto`, `ytdl` ou `yt-dlp` |
 | `USE_COOKIES_FIRST` | Não | `false` | Se `true`, tenta cookies logo na primeira chamada do `yt-dlp` (útil em VPS) |
 | `YT_DLP_PATH` | Não | — | Caminho manual de um executável `yt-dlp` |
+| `YOUTUBE_PROXY` | Não | — | Proxy HTTP/HTTPS/SOCKS5 opcional apenas para o YouTube (`http://user:pass@host:port` ou `socks5://...`) |
 | `WEBSITE_WEBHOOK_URL` | Não | — | Endpoint HTTP para sincronizar "Tocando Agora" |
 | `CIEL_WEBHOOK_SECRET` | Não | — | Token Bearer enviado no header `Authorization` do webhook |
 | `DEBUG` | Não | `false` | Se `true`, ativa logs detalhados de DisTube, FFmpeg, YouTube e webhook |
@@ -121,6 +122,7 @@ Arquivo versionado no repositório (não deve conter segredos):
 - `embedColor`: cor hexadecimal padrão dos embeds (`"#eb1616"`).
 - `cooldownSeconds`: intervalo padrão de cooldown por servidor (`5`).
 - `defaultVolume`: volume inicial aplicado no evento `INIT_QUEUE` (`50`).
+- `autoLeaveSeconds`: tempo em segundos para o bot sair automaticamente da call quando ficar vazia ou quando todas as músicas terminarem (`60`).
 - `emoji`: objeto com os emojis reutilizados nas respostas (`play`, `stop`, `queue`, `success`, `repeat`, `error`).
 
 ---

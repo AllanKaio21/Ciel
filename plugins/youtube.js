@@ -174,21 +174,63 @@ function pickThumbnail(info) {
   return undefined;
 }
 
+function normalizeProxyUrl(rawProxy) {
+  const trimmed = String(rawProxy || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (!['http:', 'https:', 'socks4:', 'socks5:', 'socks5h:'].includes(parsed.protocol)) {
+      console.warn(`[YouTube] Protocolo de proxy não suportado em YOUTUBE_PROXY (${parsed.protocol}). Ignorando proxy.`);
+      return '';
+    }
+    return trimmed;
+  } catch {
+    console.warn('[YouTube] YOUTUBE_PROXY inválido. Use formato http://usuario:senha@host:porta ou socks5://...');
+    return '';
+  }
+}
+
+function redactProxyUrl(proxyUrl) {
+  try {
+    const parsed = new URL(proxyUrl);
+    if (parsed.username || parsed.password) {
+      parsed.username = '***';
+      parsed.password = '***';
+    }
+    return parsed.toString();
+  } catch {
+    return '<proxy>';
+  }
+}
+
+function cleanTrackQuery(rawTitle) {
+  if (!rawTitle || typeof rawTitle !== 'string') return '';
+  return rawTitle
+    .replace(/\((?:official\s*(?:music\s*)?video|official\s*audio|lyric\s*video|lyrics|visualizer|hd|4k|hq|ao\s*vivo|clipe\s*oficial|vídeo\s*oficial|áudio\s*oficial)\)/gi, '')
+    .replace(/\[(?:official\s*(?:music\s*)?video|official\s*audio|lyric\s*video|lyrics|visualizer|hd|4k|hq|ao\s*vivo|clipe\s*oficial|vídeo\s*oficial|áudio\s*oficial)\]/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 class ResilientYouTubePlugin extends ExtractorPlugin {
   #proxyServer = null;
   #proxyPort = null;
   #proxyStarting = null;
   #proxyRoutes = new Map();
   #ytDlpEnsuring = null;
+  #httpProxyDispatcher = null;
+  #proxiedFetch = null;
 
   /**
    * Extractor de YouTube resiliente: usa `@distube/youtube` (ytdl-core v5) via proxy loopback local
-   * (`ytdl.download()`) para evitar HTTP 403 no FFmpeg, com fallback automático para `yt-dlp`.
+   * (`ytdl.download()`) para evitar HTTP 403 no FFmpeg, com fallback automático para `yt-dlp` e SoundCloud.
    * @param {object} [options]
    * @param {string} [options.cookiesFile]
    * @param {'auto'|'ytdl'|'yt-dlp'} [options.strategy]
    * @param {boolean} [options.useCookiesFirst]
    * @param {string} [options.ytDlpPath]
+   * @param {string} [options.proxyUrl]
+   * @param {object} [options.fallbackSoundCloud]
    * @param {boolean} [options.debug]
    */
   constructor(options = {}) {
@@ -196,25 +238,47 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
     this.strategy = options.strategy || 'auto';
     this.useCookiesFirst = Boolean(options.useCookiesFirst);
     this.debugEnabled = Boolean(options.debug);
+    this.soundCloudPlugin = options.fallbackSoundCloud || null;
 
     const { cookieObjects, netscapeFile } = loadCookies(options.cookiesFile);
     this.cookieObjects = cookieObjects;
     this.netscapeFile = netscapeFile;
     this.customYtDlpPath = options.ytDlpPath || '';
+    this.proxyUrl = normalizeProxyUrl(options.proxyUrl);
     this.ytDlpBinary = resolveYtDlpBinary(this.customYtDlpPath);
     this.innerPlugin = null;
+
+    let innerSupportsProxy = true;
+    if (this.proxyUrl) {
+      const protocol = new URL(this.proxyUrl).protocol;
+      console.log(`[YouTube] Proxy configurado: ${redactProxyUrl(this.proxyUrl)}`);
+      if (protocol === 'http:' || protocol === 'https:') {
+        try {
+          const { ProxyAgent, fetch: undiciFetch } = require('undici');
+          this.#httpProxyDispatcher = new ProxyAgent(this.proxyUrl);
+          this.#proxiedFetch = (input, init = {}) =>
+            undiciFetch(input, { ...init, dispatcher: this.#httpProxyDispatcher });
+        } catch (error) {
+          innerSupportsProxy = false;
+          this.logDebug(`Proxy HTTP indisponível no undici (${error.message}); usando proxy via yt-dlp.`);
+        }
+      } else {
+        innerSupportsProxy = false;
+      }
+    }
 
     if (!this.ytDlpBinary && this.strategy !== 'ytdl') {
       void this.#ensureYtDlpBinary();
     }
 
-    if (this.strategy !== 'yt-dlp') {
+    if (this.strategy !== 'yt-dlp' && innerSupportsProxy) {
       try {
         const { YouTubePlugin } = require('@distube/youtube');
         this.innerPlugin = new YouTubePlugin({
           ...(this.cookieObjects ? { cookies: this.cookieObjects } : {}),
           ytdlOptions: {
             clients: YTDL_LIGHTWEIGHT_CLIENTS,
+            ...(this.#proxiedFetch ? { fetch: this.#proxiedFetch } : {}),
             getPoToken: () => Promise.reject(new Error('PO token desativado para economizar memória'))
           }
         });
@@ -253,7 +317,18 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
       }
     }
 
-    return this.#resolveWithYtDlp(url, options);
+    try {
+      return await this.#resolveWithYtDlp(url, options);
+    } catch (ytError) {
+      if (this.soundCloudPlugin && !isPlaylistUrl(url)) {
+        const fallbackSong = await this.#resolveYouTubeUrlViaSoundCloud(url, options);
+        if (fallbackSong) {
+          console.log(`[YouTube] Link do YouTube falhou (${ytError.message}); resolvido via SoundCloud: ${fallbackSong.name}`);
+          return fallbackSong;
+        }
+      }
+      throw ytError;
+    }
   }
 
   async searchSong(query, options = {}) {
@@ -270,10 +345,25 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
       }
     }
 
-    const { info } = await this.#runYtDlpJson(`ytsearch1:${query}`, ['--flat-playlist']);
-    const entry = Array.isArray(info?.entries) ? info.entries[0] : info;
-    if (!entry) return null;
-    return this.#buildSong(entry, options);
+    try {
+      const { info } = await this.#runYtDlpJson(`ytsearch1:${query}`, ['--flat-playlist']);
+      const entry = Array.isArray(info?.entries) ? info.entries[0] : info;
+      if (entry) return this.#buildSong(entry, options);
+    } catch (ytError) {
+      if (this.soundCloudPlugin) {
+        const scSong = await this.#searchSoundCloudSong(query, null, options);
+        if (scSong) {
+          console.log(`[YouTube] Busca no YouTube falhou; usando SoundCloud: ${scSong.name}`);
+          return scSong;
+        }
+      }
+      throw ytError;
+    }
+
+    if (this.soundCloudPlugin) {
+      return this.#searchSoundCloudSong(query, null, options);
+    }
+    return null;
   }
 
   async getStreamURL(song) {
@@ -308,14 +398,14 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
           const fallbackFactories = [];
           if (this.strategy === 'auto' && this.ytDlpBinary) {
             const first = this.useCookiesFirst && this.netscapeFile
-              ? { useCookies: true, useJsRuntimes: false, playerClient: YTDLP_COOKIE_CLIENTS }
-              : { useCookies: false, useJsRuntimes: false, playerClient: YTDLP_COOKIELESS_CLIENTS };
+              ? { useCookies: true, useJsRuntimes: false, playerClient: YTDLP_COOKIE_CLIENTS, useProxy: Boolean(this.proxyUrl) }
+              : { useCookies: false, useJsRuntimes: false, playerClient: YTDLP_COOKIELESS_CLIENTS, useProxy: Boolean(this.proxyUrl) };
             fallbackFactories.push(() => this.#spawnYtDlpStream(song.url, first));
 
             if (this.netscapeFile) {
               const second = first.useCookies
-                ? { useCookies: false, useJsRuntimes: false, playerClient: YTDLP_COOKIELESS_CLIENTS }
-                : { useCookies: true, useJsRuntimes: false, playerClient: YTDLP_COOKIE_CLIENTS };
+                ? { useCookies: false, useJsRuntimes: false, playerClient: YTDLP_COOKIELESS_CLIENTS, useProxy: Boolean(this.proxyUrl) }
+                : { useCookies: true, useJsRuntimes: false, playerClient: YTDLP_COOKIE_CLIENTS, useProxy: Boolean(this.proxyUrl) };
               fallbackFactories.push(() => this.#spawnYtDlpStream(song.url, second));
             }
           }
@@ -338,42 +428,54 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
           );
         }
       } catch (error) {
-        if (this.strategy === 'ytdl') throw error;
+        if (this.strategy === 'ytdl') {
+          const scStream = await this.#fallbackToSoundCloudStream(song, error);
+          if (scStream) return scStream;
+          throw error;
+        }
         this.logDebug(`inner getStreamURL falhou (${error.message}); tentando yt-dlp.`);
       }
     }
 
-    const { info, useCookies, useJsRuntimes, playerClient } = await this.#runYtDlpJson(song.url, [
-      '--no-playlist',
-      '--format',
-      'ba/ba*'
-    ]);
+    try {
+      const { info, useCookies, useJsRuntimes, playerClient, useProxy } = await this.#runYtDlpJson(song.url, [
+        '--no-playlist',
+        '--format',
+        'ba/ba*'
+      ]);
 
-    const contentType = info?.ext === 'm4a' ? 'audio/mp4' : 'audio/webm';
-    const isDirectHttp =
-      typeof info?.url === 'string' &&
-      /^https?:\/\//i.test(info.url) &&
-      (!info.protocol || info.protocol === 'https' || info.protocol === 'http') &&
-      !/\.m3u8(?:$|\?)/i.test(info.url);
+      const contentType = info?.ext === 'm4a' ? 'audio/mp4' : 'audio/webm';
+      const canUseDirectFetch = !useProxy || Boolean(this.#proxiedFetch);
+      const isDirectHttp =
+        canUseDirectFetch &&
+        typeof info?.url === 'string' &&
+        /^https?:\/\//i.test(info.url) &&
+        (!info.protocol || info.protocol === 'https' || info.protocol === 'http') &&
+        !/\.m3u8(?:$|\?)/i.test(info.url);
 
-    if (isDirectHttp) {
-      this.logDebug('Servindo áudio via proxy loopback HTTP direto (baixo uso de RAM).');
+      if (isDirectHttp) {
+        this.logDebug('Servindo áudio via proxy loopback HTTP direto (baixo uso de RAM).');
+        return await this.#registerProxyStream(
+          () => this.#fetchDirectAudioStream(info.url, info.http_headers, useProxy),
+          {
+            contentType,
+            fallbackFactories: [
+              () => this.#spawnYtDlpStream(song.url, { useCookies, useJsRuntimes, playerClient, useProxy })
+            ]
+          }
+        );
+      }
+
+      this.logDebug('Servindo áudio via proxy loopback yt-dlp.');
       return await this.#registerProxyStream(
-        () => this.#fetchDirectAudioStream(info.url, info.http_headers),
-        {
-          contentType,
-          fallbackFactories: [
-            () => this.#spawnYtDlpStream(song.url, { useCookies, useJsRuntimes, playerClient })
-          ]
-        }
+        () => this.#spawnYtDlpStream(song.url, { useCookies, useJsRuntimes, playerClient, useProxy }),
+        { contentType }
       );
+    } catch (ytError) {
+      const scStream = await this.#fallbackToSoundCloudStream(song, ytError);
+      if (scStream) return scStream;
+      throw ytError;
     }
-
-    this.logDebug('Servindo áudio via proxy loopback yt-dlp.');
-    return await this.#registerProxyStream(
-      () => this.#spawnYtDlpStream(song.url, { useCookies, useJsRuntimes, playerClient }),
-      { contentType }
-    );
   }
 
   async getRelatedSongs(song) {
@@ -398,6 +500,78 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
       this.#proxyServer.close();
       this.#proxyServer = null;
       this.#proxyPort = null;
+    }
+    if (this.#httpProxyDispatcher) {
+      this.#httpProxyDispatcher.close?.().catch(() => null);
+      this.#httpProxyDispatcher = null;
+      this.#proxiedFetch = null;
+    }
+  }
+
+  async #searchSoundCloudSong(rawQuery, uploaderName = null, options = {}) {
+    if (!this.soundCloudPlugin || !rawQuery) return null;
+
+    const cleaned = cleanTrackQuery(rawQuery);
+    const candidates = [];
+    if (cleaned) candidates.push(cleaned);
+    if (cleaned && uploaderName && !cleaned.toLowerCase().includes(uploaderName.toLowerCase())) {
+      candidates.push(`${cleaned} ${uploaderName}`);
+    }
+    if (rawQuery.trim() && !candidates.includes(rawQuery.trim())) {
+      candidates.push(rawQuery.trim());
+    }
+
+    for (const candidate of candidates) {
+      try {
+        const scSong = await this.soundCloudPlugin.searchSong(candidate, options);
+        if (scSong) return scSong;
+      } catch (error) {
+        this.logDebug(`Busca SoundCloud ("${candidate}") falhou: ${error.message}`);
+      }
+    }
+    return null;
+  }
+
+  async #resolveYouTubeUrlViaSoundCloud(url, options = {}) {
+    try {
+      const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`;
+      const response = await fetch(oembedUrl, {
+        headers: { 'User-Agent': 'Ciel-Bot' },
+        signal: AbortSignal.timeout(8_000)
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      if (!data?.title) return null;
+      return await this.#searchSoundCloudSong(data.title, data.author_name, options);
+    } catch (error) {
+      this.logDebug(`oEmbed fallback para SoundCloud falhou: ${error.message}`);
+      return null;
+    }
+  }
+
+  async #fallbackToSoundCloudStream(song, cause) {
+    if (!this.soundCloudPlugin || song?.isLive || !song?.name) {
+      return null;
+    }
+
+    try {
+      const scSong = await this.#searchSoundCloudSong(song.name, song.uploader?.name);
+      if (!scSong) {
+        this.logDebug(`Fallback SoundCloud não encontrou resultados para "${song.name}".`);
+        return null;
+      }
+
+      const streamUrl = await this.soundCloudPlugin.getStreamURL(scSong);
+      if (!streamUrl) return null;
+
+      song.source = 'soundcloud';
+      console.log(
+        `[YouTube] Falha no YouTube (${cause?.message?.slice(0, 100) || 'erro'}); reproduzindo via SoundCloud: ${scSong.name}`
+      );
+      return streamUrl;
+    } catch (error) {
+      this.logDebug(`Fallback SoundCloud falhou: ${error.message}`);
+      return null;
     }
   }
 
@@ -494,15 +668,16 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
     }
   }
 
-  #fetchDirectAudioStream(targetUrl, httpHeaders = {}) {
+  #fetchDirectAudioStream(targetUrl, httpHeaders = {}, useProxy = false) {
     const output = new PassThrough({ highWaterMark: 64 * 1024 });
     const controller = new AbortController();
     const headers = { ...httpHeaders };
     delete headers['Accept-Encoding'];
     delete headers['accept-encoding'];
 
+    const fetchFn = useProxy && this.#proxiedFetch ? this.#proxiedFetch : fetch;
     let upstream = null;
-    fetch(targetUrl, {
+    fetchFn(targetUrl, {
       headers,
       redirect: 'follow',
       signal: controller.signal
@@ -532,7 +707,7 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
     };
   }
 
-  #spawnYtDlpStream(targetUrl, { useCookies, useJsRuntimes, playerClient = null }) {
+  #spawnYtDlpStream(targetUrl, { useCookies, useJsRuntimes, playerClient = null, useProxy = false }) {
     if (!this.ytDlpBinary) {
       throw new Error('Binário yt-dlp indisponível.');
     }
@@ -542,6 +717,7 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
       '--no-playlist',
       '--format',
       'ba/ba*',
+      ...(useProxy && this.proxyUrl ? ['--proxy', this.proxyUrl, '--socket-timeout', '15'] : []),
       ...(playerClient ? ['--extractor-args', `youtube:player_client=${playerClient}`] : []),
       ...(useJsRuntimes ? ['--js-runtimes', 'node'] : []),
       ...(useCookies && this.netscapeFile ? ['--cookies', this.netscapeFile] : []),
@@ -882,27 +1058,37 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
 
   #buildYtDlpAttempts() {
     const hasCookies = Boolean(this.netscapeFile);
+    const hasProxy = Boolean(this.proxyUrl);
     const cookielessFast = {
       useCookies: false,
       useJsRuntimes: false,
-      playerClient: YTDLP_COOKIELESS_CLIENTS
+      playerClient: YTDLP_COOKIELESS_CLIENTS,
+      useProxy: hasProxy
     };
     const withCookiesEmbed = {
       useCookies: true,
       useJsRuntimes: false,
-      playerClient: YTDLP_COOKIE_CLIENTS
+      playerClient: YTDLP_COOKIE_CLIENTS,
+      useProxy: hasProxy
     };
     const withCookiesDefault = {
       useCookies: true,
       useJsRuntimes: true,
-      playerClient: null
+      playerClient: null,
+      useProxy: hasProxy
     };
     const cookielessDefault = {
       useCookies: false,
       useJsRuntimes: true,
-      playerClient: null
+      playerClient: null,
+      useProxy: hasProxy
     };
 
+    if (hasProxy) {
+      return hasCookies
+        ? [cookielessFast, cookielessDefault, withCookiesEmbed]
+        : [cookielessFast, cookielessDefault];
+    }
     if (this.useCookiesFirst && hasCookies) {
       return [withCookiesEmbed, cookielessFast, withCookiesDefault, cookielessDefault];
     }
@@ -958,12 +1144,13 @@ class ResilientYouTubePlugin extends ExtractorPlugin {
     throw lastError;
   }
 
-  #execYtDlp(target, extraArgs, { useCookies, useJsRuntimes, playerClient = null }) {
+  #execYtDlp(target, extraArgs, { useCookies, useJsRuntimes, playerClient = null, useProxy = false }) {
     const args = [
       '--no-warnings',
       '--skip-download',
       '--no-check-formats',
       '--dump-single-json',
+      ...(useProxy && this.proxyUrl ? ['--proxy', this.proxyUrl, '--socket-timeout', '15'] : []),
       ...(playerClient ? ['--extractor-args', `youtube:player_client=${playerClient}`] : []),
       ...(useJsRuntimes ? ['--js-runtimes', 'node'] : []),
       ...(useCookies && this.netscapeFile ? ['--cookies', this.netscapeFile] : []),

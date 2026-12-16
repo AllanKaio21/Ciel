@@ -3,6 +3,7 @@
   "embedColor": "#eb1616",
   "cooldownSeconds": 5,
   "defaultVolume": 50,
+  "autoLeaveSeconds": 60,
   "emoji": {
     "play": "▶️",
     "stop": "⏹️",

@@ -18,6 +18,7 @@ Copie o arquivo `.env.example` para `.env` e preencha seus tokens e opções de 
 - `YOUTUBE_STRATEGY`: `auto` (tenta `@distube/youtube` e faz fallback para `yt-dlp`), `yt-dlp` (sempre `yt-dlp`) ou `ytdl` (apenas `@distube/youtube`)
 - `USE_COOKIES_FIRST`: `false` (tenta sem cookies e usa cookies automaticamente se o YouTube exigir autenticação) ou `true` (sempre envia cookies primeiro — útil em VPS)
 - `YT_DLP_PATH`: caminho customizado para o executável `yt-dlp` (vazio = detecção automática)
+- `YOUTUBE_PROXY`: (opcional) proxy HTTP/HTTPS/SOCKS5 usado apenas nas requisições ao YouTube (ex.: `http://usuario:senha@host:porta` ou `socks5://usuario:senha@host:porta`; vazio = desativado). Se o YouTube falhar, o bot faz fallback automático para o SoundCloud.
 - `WEBSITE_WEBHOOK_URL`: URL do webhook para sincronizar "Tocando agora" no site (ex.: `https://<SEU-DOMINIO>.vercel.app/api/discord-webhook`)
 - `CIEL_WEBHOOK_SECRET`: segredo compartilhado com o site (mesmo valor de `CIEL_WEBHOOK_SECRET` na Vercel)
 - `DEBUG`: `false` ou `true` para logs detalhados do DisTube, do extrator de YouTube e do webhook do site
@@ -28,6 +29,7 @@ Armazena apenas configurações estáticas do bot (sem segredos):
 - `embedColor`: cor padrão dos embeds (padrão: `#eb1616`)
 - `cooldownSeconds`: tempo de cooldown por servidor em segundos (padrão: `5`)
 - `defaultVolume`: volume inicial da fila (padrão: `50`)
+- `autoLeaveSeconds`: tempo em segundos para sair automaticamente da call quando ficar vazia ou após terminar todas as músicas (padrão: `60`)
 - `emoji`: ícones usados nas respostas
 
 ### Sincronização com Site ("Tocando Agora" via Webhook HTTP)
