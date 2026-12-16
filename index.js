@@ -46,19 +46,27 @@ const spotifyOptions =
 
 const ffmpegPath = resolveFfmpegPath();
 const soundCloudPlugin = new SoundCloudPlugin();
+const youtubePlugin = new ResilientYouTubePlugin({
+  cookiesFile: process.env.COOKIES_FILE || '',
+  strategy: youtubeStrategy,
+  useCookiesFirst,
+  ytDlpPath: process.env.YT_DLP_PATH || '',
+  proxyUrl: process.env.YOUTUBE_PROXY || '',
+  fallbackSoundCloud: soundCloudPlugin,
+  debug: isDebug
+});
+
+const originalSoundCloudGetStreamURL = soundCloudPlugin.getStreamURL.bind(soundCloudPlugin);
+soundCloudPlugin.getStreamURL = async (song) => {
+  const url = await youtubePlugin.resolveSoundCloudStreamURL(song).catch(() => null);
+  return url || originalSoundCloudGetStreamURL(song);
+};
+
 console.log(`[Ciel] FFmpeg: ${ffmpegPath} | YouTube strategy: ${youtubeStrategy}`);
 
 client.distube = new DisTube(client, {
   plugins: [
-    new ResilientYouTubePlugin({
-      cookiesFile: process.env.COOKIES_FILE || '',
-      strategy: youtubeStrategy,
-      useCookiesFirst,
-      ytDlpPath: process.env.YT_DLP_PATH || '',
-      proxyUrl: process.env.YOUTUBE_PROXY || '',
-      fallbackSoundCloud: soundCloudPlugin,
-      debug: isDebug
-    }),
+    youtubePlugin,
     new SpotifyPlugin(spotifyOptions),
     soundCloudPlugin,
     new DirectLinkPlugin(),
